@@ -1,0 +1,121 @@
+//! One SQLite file. Queries here are short, so one connection behind a lock is enough.
+use anyhow::Result;
+use rusqlite::Connection;
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct Db(Mutex<Connection>);
+
+/// The sample can turn its clock forward to show what a month brings.
+pub static AHEAD: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+fn ahead() -> i64 { AHEAD.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn now() -> i64 {
+    ahead() + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+pub fn now_ms() -> i64 {
+    ahead() * 1000 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        let c = Connection::open(path)?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;")?;
+        c.execute_batch(SCHEMA)?;
+        Ok(Db(Mutex::new(c)))
+    }
+    /// Runs `f` with the connection.
+    pub fn run<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&g)
+    }
+    /// Runs `f` in one transaction: all of it or none.
+    pub fn tx<T, E: From<rusqlite::Error>>(&self, f: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, E> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.execute_batch("BEGIN IMMEDIATE")?;
+        match f(&g) {
+            Ok(v) => { g.execute_batch("COMMIT")?; Ok(v) }
+            Err(e) => { let _ = g.execute_batch("ROLLBACK"); Err(e) }
+        }
+    }
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS accounts(
+  address TEXT PRIMARY KEY, kind TEXT NOT NULL, handle TEXT UNIQUE, handle_at INTEGER, name TEXT NOT NULL DEFAULT '',
+  bio TEXT NOT NULL DEFAULT '', avatar TEXT, dm TEXT NOT NULL DEFAULT 'all', receipts INTEGER NOT NULL DEFAULT 1,
+  supports_shown INTEGER NOT NULL DEFAULT 1, suspended INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS old_handles(handle TEXT PRIMARY KEY, address TEXT NOT NULL, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL, message TEXT NOT NULL, data TEXT, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS images(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS follows(account TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,target));
+CREATE TABLE IF NOT EXISTS saves(account TEXT NOT NULL, work TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,work));
+CREATE TABLE IF NOT EXISTS blocks(account TEXT NOT NULL, other TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,other));
+CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS notices_account ON notices(account, id);
+
+-- Chain facts never change once settled, so each is asked for once.
+CREATE TABLE IF NOT EXISTS anchors(chain INTEGER NOT NULL, tx TEXT NOT NULL, hash TEXT NOT NULL, block INTEGER NOT NULL, block_hash TEXT NOT NULL, time INTEGER NOT NULL, sender TEXT NOT NULL, verdict TEXT NOT NULL, entry BLOB, PRIMARY KEY(chain,tx,hash));
+-- Zikaron identities read so far: the face table and what we take from it.
+CREATE TABLE IF NOT EXISTS roots(root TEXT PRIMARY KEY, table_json TEXT, author_json TEXT, moment INTEGER, read_at INTEGER, error TEXT, seen_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS root_keys(key TEXT NOT NULL, root TEXT NOT NULL, PRIMARY KEY(key,root));
+-- One platform account held against one identity.
+CREATE TABLE IF NOT EXISTS bindings(
+  root TEXT NOT NULL, platform TEXT NOT NULL, handle TEXT NOT NULL, state TEXT NOT NULL, stable_id TEXT, display TEXT, avatar TEXT,
+  evidence TEXT, checked_at INTEGER, ok_at INTEGER, unread_at INTEGER, said_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(root,platform,handle));
+CREATE INDEX IF NOT EXISTS bindings_account ON bindings(platform, handle);
+
+CREATE TABLE IF NOT EXISTS works(
+  id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, platform TEXT NOT NULL, kind TEXT NOT NULL, handle TEXT, stable_id TEXT, author_name TEXT,
+  title TEXT NOT NULL, title_by TEXT NOT NULL DEFAULT 'platform', published_at INTEGER, precision TEXT NOT NULL DEFAULT 'none', thumb TEXT,
+  repost INTEGER, source TEXT NOT NULL, topics TEXT NOT NULL DEFAULT '[]', added_by TEXT, added_at INTEGER NOT NULL, fetched_at INTEGER NOT NULL,
+  gone_at INTEGER, hidden TEXT);
+CREATE INDEX IF NOT EXISTS works_account ON works(platform, handle);
+-- "This came from that": said by whoever, shown side by side, judged by nobody.
+CREATE TABLE IF NOT EXISTS links(kind TEXT NOT NULL, work TEXT NOT NULL, other TEXT NOT NULL, by_account TEXT NOT NULL, by_author INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY(kind,work,other));
+-- An original that is not on this site: its address only.
+CREATE TABLE IF NOT EXISTS outside(work TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(work,url));
+CREATE INDEX IF NOT EXISTS links_other ON links(kind, other);
+-- The Zikaron record an author ties to a work, and the authorization a derived work shows.
+CREATE TABLE IF NOT EXISTS records(work TEXT PRIMARY KEY, root TEXT NOT NULL, entry TEXT NOT NULL, content TEXT NOT NULL, package BLOB, state TEXT NOT NULL, facts TEXT NOT NULL, at INTEGER NOT NULL, checked_at INTEGER);
+CREATE TABLE IF NOT EXISTS grants(work TEXT PRIMARY KEY, badge TEXT NOT NULL, package BLOB, origin TEXT, facts TEXT NOT NULL, state TEXT NOT NULL, by_account TEXT NOT NULL, at INTEGER NOT NULL, checked_at INTEGER, read_at INTEGER, failed_at INTEGER);
+CREATE TABLE IF NOT EXISTS grant_watch(entry TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(entry,work));
+
+CREATE TABLE IF NOT EXISTS supports(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, root TEXT NOT NULL, work TEXT, chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, block INTEGER NOT NULL,
+  block_hash TEXT NOT NULL, time INTEGER NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, account TEXT, name TEXT NOT NULL, words TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(chain,tx,log_index));
+CREATE INDEX IF NOT EXISTS supports_root ON supports(root, id);
+-- Monthly support: the plan on the chain, and what this site knows beside it.
+CREATE TABLE IF NOT EXISTS subs(
+  id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, name TEXT NOT NULL, words TEXT NOT NULL,
+  state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, end_month INTEGER NOT NULL, last_month INTEGER NOT NULL, next_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS subs_due ON subs(state, next_at);
+CREATE INDEX IF NOT EXISTS subs_account ON subs(account);
+CREATE TABLE IF NOT EXISTS enough(root TEXT PRIMARY KEY, month TEXT NOT NULL, at INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY AUTOINCREMENT, work TEXT NOT NULL, account TEXT NOT NULL, body TEXT NOT NULL, reply_to INTEGER, at INTEGER NOT NULL, gone TEXT);
+CREATE INDEX IF NOT EXISTS comments_work ON comments(work, id);
+
+-- Messages. The server keeps public keys, wrapped keys and sealed bodies.
+CREATE TABLE IF NOT EXISTS message_keys(address TEXT PRIMARY KEY, pub TEXT NOT NULL, made INTEGER NOT NULL, message TEXT NOT NULL, signature TEXT NOT NULL, mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS talks(id TEXT PRIMARY KEY, kind TEXT NOT NULL, pair TEXT UNIQUE, root TEXT, slug TEXT UNIQUE, meta TEXT NOT NULL DEFAULT '', meta_epoch INTEGER NOT NULL DEFAULT 0,
+  join_rule TEXT NOT NULL DEFAULT 'invite', post_rule TEXT NOT NULL DEFAULT 'all', epoch INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL, by_account TEXT NOT NULL, at INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS members(talk TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', state TEXT NOT NULL, from_seq INTEGER NOT NULL DEFAULT 0, read_seq INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, silent_until INTEGER NOT NULL DEFAULT 0, cleared_seq INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY(talk,account));
+CREATE INDEX IF NOT EXISTS members_account ON members(account, state);
+CREATE TABLE IF NOT EXISTS talk_keys(talk TEXT NOT NULL, epoch INTEGER NOT NULL, account TEXT NOT NULL, by_account TEXT NOT NULL, box TEXT NOT NULL, PRIMARY KEY(talk,epoch,account));
+CREATE TABLE IF NOT EXISTS invites(id TEXT PRIMARY KEY, talk TEXT NOT NULL, by_account TEXT NOT NULL, boxes TEXT NOT NULL, hint TEXT NOT NULL, epoch INTEGER NOT NULL, approve INTEGER NOT NULL, expires_at INTEGER NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS messages(talk TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, epoch INTEGER NOT NULL, body TEXT NOT NULL, quiet INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(talk,seq), UNIQUE(talk,id));
+CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, talk TEXT NOT NULL, by_account TEXT NOT NULL, size INTEGER NOT NULL, at INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, by_account TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, rule TEXT NOT NULL, note TEXT NOT NULL, proof TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', done_at INTEGER);
+
+CREATE TABLE IF NOT EXISTS shops(root TEXT PRIMARY KEY, open INTEGER NOT NULL, guild TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', market INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+-- Items this site has taken off its shelves; they stay on the chain.
+CREATE TABLE IF NOT EXISTS items_hidden(id TEXT PRIMARY KEY, rule TEXT NOT NULL);
+-- Every guild a shop has taken: its earlier orders are still read under theirs.
+CREATE TABLE IF NOT EXISTS shop_guilds(root TEXT NOT NULL, guild TEXT NOT NULL, PRIMARY KEY(root,guild));
+CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
+"#;

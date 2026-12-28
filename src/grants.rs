@@ -1,0 +1,423 @@
+//! Zikaron records and authorizations, tied to works.
+//!
+//! The law code decides whether each hop of an authorization stands; this file reads the chain
+//! for it. Three more things are asked here, because a sound chain of grants says nothing of
+//! them: that the first issuer is the verified author of the original, that what was granted is
+//! the very record tied to the original, and that the last grantee is the author of this work.
+use crate::accounts::notice;
+use crate::db::now;
+use crate::error::{self as err, Api, ApiError};
+use crate::identity::{self, addr, q, topic, ACCEDED, ANCHORED};
+use crate::web::{limit, Me, S};
+use crate::{works, App};
+use akhuzan_market::crypto::hex_encode;
+use anyhow::{anyhow, Result};
+use axum::extract::{Path, State};
+use axum::Json;
+use base64::Engine;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use zikaron::json::Value as Z;
+use zikaron_kit::v2::{doc::{self, Accepted}, kit, read};
+
+const REVOKED: &str = "0x6e70be4be1a4aebd688b5523bd8b6278acac3963d71ebf2bd5ea50757047664b";
+const WEEK: i64 = 7 * 86400;
+
+fn to_z(v: &Value) -> Result<Z> { zikaron::json::parse_tests_1_3(v.to_string().as_bytes()).map_err(|_| anyhow!("input shape")) }
+fn from_z(v: &Z) -> Value { serde_json::from_slice(&zikaron::json::canon_bytes(v)).unwrap_or_default() }
+fn signer(e: &Accepted) -> String { match e { Accepted::V1(e) => e.author.clone(), Accepted::V2(e) => e.author.clone() } }
+fn kind(e: &Accepted) -> String { match e { Accepted::V1(e) => e.entry_type.clone(), Accepted::V2(e) => e.entry_type.clone() } }
+fn text(e: &Accepted, k: &str) -> Option<String> { e.body().member(k).and_then(Z::as_str).map(str::to_string) }
+
+// ---------- what was handed in
+
+#[derive(Default)]
+struct Bundle { hops: BTreeMap<String, Vec<u8>>, last: Option<String>, pile: BTreeMap<String, Vec<u8>>, terms: BTreeMap<String, (String, String)>, root: Option<(String, String)>, originals: bool }
+
+/// Reads authorization files and codes, several at a time: a long chain does not fit in one.
+fn take(files: &[Vec<u8>]) -> Api<Bundle> {
+    let bad = |c| err::coded(422, c);
+    let mut b = Bundle::default();
+    for f in files {
+        let code: Vec<u8> = if f.starts_with(b"zikaron-kit-file/1") {
+            let en = kit::parse_one_file(f).map_err(|_| bad("E_PACKAGE"))?;
+            let v = from_z(&kit::verify_grant_package(&en));
+            if v["verdict"] != "GP_OK" { return Err(bad(if en.contains_key("files/zikaron-grant.txt") { "E_PACKAGE" } else { "E_NOT_GRANT" })) }
+            b.originals |= v["contents"].as_array().is_some_and(|a| !a.is_empty());
+            for (p, x) in &en {
+                if p.starts_with("entries/") { if let Ok(e) = doc::accept(x) { b.pile.insert(e.id_hex(), x.clone()); } }
+                if let Some(rest) = p.strip_prefix("files/terms/") { let name = rest.rsplit('/').next().unwrap_or("").to_string(); if let Ok(t) = std::str::from_utf8(x) { b.terms.insert(doc::doc_id(x), (name, t.chars().take(20_000).collect())); } else { b.terms.insert(doc::doc_id(x), (name, String::new())); } }
+            }
+            if let (Some(r), Some(h)) = (v["root"].as_str(), v["hops"][0].as_str()) { b.root = Some((h.into(), r.into())) }
+            en["files/zikaron-grant.txt"].clone()
+        } else {
+            let s: Vec<u8> = f.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect();
+            if !s.starts_with(b"zikaron-grant:") { return Err(bad("E_NOT_GRANT")) }
+            s
+        };
+        let hops = doc::badge_decode(&code).map_err(|e| bad(if format!("{:?}", e.token).contains("Incomplete") { "E_UPSTREAM" } else { "E_PACKAGE" }))?;
+        b.last = hops.last().map(|h| h.id_hex());
+        for h in hops { b.hops.insert(h.id_hex(), h.bytes().to_vec()); }
+    }
+    Ok(b)
+}
+/// The hops from the original author's grant to the last one, by what each says it stands on.
+fn line(b: &Bundle) -> Api<Vec<Accepted>> {
+    let all: Vec<Accepted> = b.hops.values().filter_map(|x| doc::accept(x).ok()).collect();
+    let above: HashSet<String> = all.iter().filter_map(|h| text(h, "upstream")).collect();
+    let mut at = all.iter().find(|h| !above.contains(&h.id_hex())).map(|h| h.id_hex()).or_else(|| b.last.clone());
+    let mut out = Vec::new();
+    while let Some(id) = at { let h = b.hops.get(&id).and_then(|x| doc::accept(x).ok()).ok_or_else(|| err::coded(422, "E_UPSTREAM"))?; at = text(&h, "upstream"); out.push(h); if out.len() > 12 { return Err(err::coded(422, "E_PACKAGE")) } }
+    out.reverse();
+    if out.is_empty() { return Err(err::coded(422, "E_NOT_GRANT")) }
+    // A grant without the revocation member can be withdrawn where nobody outside sees it.
+    if out.iter().any(|h| !read::member_of(h).carried) { return Err(err::coded(422, "E_OLD_GRANT")) }
+    Ok(out)
+}
+
+// ---------- the chain
+
+async fn heads(app: &App) -> Result<Vec<u64>> { let mut v = Vec::new(); for c in &app.chains { v.push(c.rpc.block_number().await?) } Ok(v) }
+
+/// Anchors of these entries by these keys, on every chain, and the ranges they were read in.
+async fn anchors(app: &App, heads: &[u64], senders: &BTreeSet<String>, ids: &BTreeSet<String>) -> Result<(Vec<Value>, Vec<Value>)> {
+    let (mut out, mut basis) = (Vec::new(), Vec::new());
+    for (i, c) in app.chains.iter().enumerate() {
+        if heads[i] < c.cfg.registry_from { continue }
+        let mut regs = vec![c.cfg.registry.clone(), c.cfg.revocation.clone()];
+        regs.sort();
+        basis.push(json!({"chainId": c.cfg.id, "fromBlock": c.cfg.registry_from, "toBlock": heads[i], "registries": regs, "senders": senders}));
+        let f = json!({"address": regs, "topics": [ANCHORED, senders.iter().map(|s| topic(s)).collect::<Vec<_>>(), ids]});
+        for l in c.logs.logs(&c.rpc, &f, c.cfg.registry_from, heads[i]).await? {
+            let t: Vec<&str> = l["topics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if t.len() != 3 || l["data"].as_str().is_some_and(|d| d != "0x") { continue }
+            if let Some(a) = identity::anchor(app, i, &l, &addr(t[1]), &t[2].to_lowercase()).await? { out.push(json!({"chainId": c.cfg.id, "blockNumber": a.block, "blockTimestamp": a.time, "tx": a.tx, "sender": a.sender, "hash": a.hash, "verdict": a.verdict})) }
+        }
+    }
+    Ok((out, basis))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Hop {
+    pub id: String,
+    pub issuer: String,
+    pub grantee: String,
+    pub work: String,
+    pub scope: Option<String>,
+    pub terms: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub anchored: Option<i64>,
+    /// `ok`, `revoked`, `waiting`, `unknown` or `broken`; the window is judged when shown.
+    pub stand: String,
+    pub revoked_at: Option<i64>,
+    pub revoked_by: Option<String>,
+    /// Its issuer's ledger did not come along, so its completeness was not read.
+    pub partial: bool,
+}
+
+async fn hop(app: &App, heads: &[u64], b: &Bundle, chain: &[Accepted], k: usize) -> Result<(Hop, read::Hop)> {
+    let g = &chain[k];
+    let (id, by) = (g.id_hex(), signer(g));
+    let mut h = Hop { id: id.clone(), issuer: by.clone(), grantee: text(g, "grantee").unwrap_or_default(), work: text(g, "work").unwrap_or_default(), scope: text(g, "scope_md").map(|s| crate::resolve::clean(&s, 4000)), terms: text(g, "terms"), stand: "unknown".into(), ..Default::default() };
+    if let Some(w) = g.body().member("window") { let n = |k| w.member(k).and_then(Z::as_int).map(|x| x as i64); h.from = n("from"); h.to = n("to"); }
+    let place = read::member_of(g).well_formed;
+    let Some((i, c)) = app.chains.iter().enumerate().find(|(_, c)| place.as_ref().is_some_and(|(id, at)| *id == c.cfg.id && *at == c.cfg.revocation)) else { return Ok((h, (g.bytes().to_vec(), None, None))) };
+    let mut roots = BTreeSet::from([by.clone()]);
+    roots.extend(text(g, "ledger"));
+    let named = if b.pile.is_empty() { None } else if k == 0 { b.root.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone()) } else { Some(text(&chain[k - 1], "grantee").unwrap_or_default()) };
+    roots.extend(named.clone());
+    let mut acc: BTreeMap<(u64, u64, u64), Value> = BTreeMap::new();
+    for topics in [json!([ACCEDED, null, [topic(&by)]]), Value::Null] {
+        let t = if topics.is_null() { json!([ACCEDED, null, null, roots.iter().map(|r| topic(r)).collect::<Vec<_>>()]) } else { topics };
+        for l in c.logs.logs(&c.rpc, &json!({"address": c.cfg.book, "topics": t}), c.cfg.book_from, heads[i]).await? {
+            let t: Vec<&str> = l["topics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if t.len() != 4 { continue }
+            let p = (q(&l, "blockNumber").unwrap_or(0), q(&l, "transactionIndex").unwrap_or(0), q(&l, "logIndex").unwrap_or(0));
+            roots.insert(addr(t[3]));
+            acc.insert(p, json!({"chainId": c.cfg.id, "blockNumber": p.0, "txIndex": p.1, "logIndex": p.2, "holder": addr(t[1]), "to": addr(t[2]), "root": addr(t[3])}));
+        }
+    }
+    let mut revs = Vec::new();
+    for l in c.logs.logs(&c.rpc, &json!({"address": c.cfg.revocation, "topics": [REVOKED, null, [id]]}), c.cfg.registry_from, heads[i]).await? {
+        let t: Vec<&str> = l["topics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if t.len() != 3 { continue }
+        if let Some(a) = identity::anchor(app, i, &l, &addr(t[1]), &id).await? { revs.push((a.time, json!({"chainId": c.cfg.id, "blockNumber": a.block, "txIndex": q(&l, "transactionIndex").unwrap_or(0), "logIndex": q(&l, "logIndex").unwrap_or(0), "tx": a.tx, "sender": a.sender, "grant": id, "verdict": a.verdict}))) }
+    }
+    let nj = json!({"basis": {"chainId": c.cfg.id, "fromBlock": c.cfg.registry_from, "toBlock": heads[i], "revocationContract": c.cfg.revocation, "book": c.cfg.book, "bookFromBlock": c.cfg.book_from}, "revocations": revs.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), "accessions": acc.values().collect::<Vec<_>>()});
+    let notices = read::load_notices(&to_z(&nj)?).ok_or_else(|| anyhow!("notice input"))?;
+    let member = read::member_of(g);
+    let root = named.unwrap_or_else(|| read::derived_root(g, &member, None, Some(&notices)));
+    let lineage = notices.lineage(&root);
+    let mut senders: BTreeSet<String> = lineage.iter().cloned().collect();
+    senders.insert(by.clone());
+    for x in b.pile.values() { if let Ok(e) = doc::accept(x) { if kind(&e) == "succession" { senders.extend(text(&e, "to")) } } }
+    let mut ids: BTreeSet<String> = b.pile.keys().cloned().collect();
+    ids.insert(id.clone());
+    let (an, basis) = anchors(app, heads, &senders, &ids).await?;
+    let first = an.iter().filter(|a| a["hash"] == id.as_str() && a["verdict"] == "counted").filter_map(|a| a["blockTimestamp"].as_i64()).min();
+    let input = json!({"root": root, "pile": b.pile.values().map(|x| format!("0x{}", hex_encode(x))).collect::<Vec<_>>(), "anchors": an, "basis": {"chains": basis}});
+    let view = read::load_view(&to_z(&input)?, Some(g.bytes())).ok_or_else(|| anyhow!("audit input"))?;
+    if let Some(at) = read::withdrawing_notice(g.bytes(), Some(&view), Some(&notices)) { if let Some(r) = revs.iter().find(|r| r.1["blockNumber"] == at.0 && r.1["logIndex"] == at.2) { h.revoked_at = Some(r.0); h.revoked_by = r.1["sender"].as_str().map(str::to_string) } }
+    h.issuer = root;
+    h.anchored = first;
+    if !lineage.contains(&by) { h.stand = "broken".into() }
+    Ok((h, (g.bytes().to_vec(), Some(view), Some(notices))))
+}
+
+/// Reads the whole chain of grants and lets the law code judge each hop.
+async fn check(app: &App, b: &Bundle) -> Result<Vec<Hop>> {
+    let chain = line(b).map_err(|e| anyhow!("{}", e.code))?;
+    let heads = heads(app).await?;
+    let (mut hops, mut inputs) = (Vec::new(), Vec::new());
+    for k in 0..chain.len() { let (h, i) = hop(app, &heads, b, &chain, k).await?; hops.push(h); inputs.push(i) }
+    let r = from_z(&read::chain_check(&inputs, Some(now().max(0) as u64)));
+    for (k, h) in hops.iter_mut().enumerate() {
+        let st = |n: usize| r["hops"][k]["checks"][n - 1]["state"].as_str().unwrap_or("UNKNOWN").to_string();
+        h.partial = st(2) == "UNKNOWN";
+        if h.stand == "broken" || st(1) == "FAIL" || st(2) == "FAIL" || st(3) == "FAIL" || (k > 0 && r["links"][k - 1] == json!(false)) { h.stand = "broken".into(); continue }
+        h.stand = match (st(6).as_str(), st(4).as_str()) { ("FAIL", _) => "revoked", ("UNKNOWN", _) => "unknown", (_, "PASS") => "ok", (_, "UNKNOWN") => "waiting", _ => "broken" }.into();
+    }
+    Ok(hops)
+}
+
+// ---------- what the page says
+
+/// The state of an authorization at this moment, and the hop it is about.
+fn state(hops: &[Hop], me: Option<&str>, origin: Origin, t: i64) -> (&'static str, Option<usize>) {
+    let last = hops.len().saturating_sub(1);
+    let Some(l) = hops.last() else { return ("none", None) };
+    if me != Some(l.grantee.as_str()) { return ("not-author", Some(last)) }
+    if let Some(i) = hops.iter().position(|h| h.stand == "broken") { return ("broken", Some(i)) }
+    match origin {
+        Origin::None => return ("no-origin", None),
+        Origin::NoAuthor => return ("origin-unverified", None),
+        Origin::Author(root, rec) => {
+            if hops[0].issuer != root { return ("other-issuer", Some(0)) }
+            match rec { None => return ("no-record", None), Some(c) if hops.iter().any(|h| h.work != c) => return ("other-work", None), _ => {} }
+        }
+    }
+    let late = |h: &Hop| h.to.is_some_and(|x| t > x);
+    if l.stand == "revoked" { return ("revoked", Some(last)) }
+    if let Some(i) = hops[..last].iter().position(|h| h.stand == "revoked" || late(h)) { return ("upstream", Some(i)) }
+    if late(l) { return ("expired", Some(last)) }
+    if let Some(i) = hops.iter().position(|h| h.stand == "unknown") { return ("unknown", Some(i)) }
+    if let Some(i) = hops.iter().position(|h| h.stand == "waiting") { return ("waiting", Some(i)) }
+    if let Some(i) = hops.iter().position(|h| h.from.is_some_and(|x| t < x)) { return ("early", Some(i)) }
+    if let Some((i, _)) = hops.iter().enumerate().filter_map(|(i, h)| h.to.map(|x| (i, x))).min_by_key(|x| x.1).filter(|x| x.1 - t < WEEK) { return ("soon", Some(i)) }
+    ("ok", None)
+}
+enum Origin { None, NoAuthor, Author(String, Option<String>) }
+fn origin_of(app: &App, w: Option<&str>) -> Origin {
+    let Some(w) = w.filter(|w| works::title(app, w).is_some()) else { return Origin::None };
+    match works::author_of(app, w) { None => Origin::NoAuthor, Some(r) => { let c = app.db.run(|c| c.query_row("SELECT content FROM records WHERE work=? AND root=?", [w, &r], |x| x.get::<_, String>(0)).optional()).ok().flatten(); Origin::Author(r, c) } }
+}
+
+struct Kept { badge: String, pile: Vec<u8>, origin: Option<String>, hops: Vec<Hop>, terms: Value, at: i64, checked: Option<i64>, by: String, state: String, failed: Option<i64> }
+fn kept(app: &App, w: &str) -> Option<Kept> {
+    app.db.run(|c| c.query_row("SELECT badge,package,origin,facts,at,checked_at,by_account,state,failed_at FROM grants WHERE work=?", [w], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, Option<i64>>(8)?))).optional()).ok().flatten()
+        .map(|(badge, pile, origin, f, at, checked, by, state, failed)| { let f: Value = serde_json::from_str(&f).unwrap_or_default(); Kept { badge, pile: pile.unwrap_or_default(), origin, hops: serde_json::from_value(f["hops"].clone()).unwrap_or_default(), terms: f["terms"].clone(), at, checked, by, state, failed } })
+}
+fn now_state(app: &App, w: &str, k: &Kept) -> (&'static str, Option<usize>) { state(&k.hops, works::author_of(app, w).as_deref(), origin_of(app, k.origin.as_deref()), now()) }
+
+pub fn grant_json(app: &App, w: &str) -> Value {
+    let Some(k) = kept(app, w) else { return Value::Null };
+    let (st, at) = now_state(app, w, &k);
+    let name = |r: &str| identity::kept(app, r).and_then(|x| x.0.name);
+    let until = k.hops.iter().filter_map(|h| h.to).min();
+    // The next moment the clock alone changes the answer.
+    let next = k.hops.iter().flat_map(|h| [h.from, h.to.map(|t| t + 1), h.to.map(|t| t - WEEK + 1)]).flatten().filter(|t| *t > now()).min();
+    json!({"state": st, "hop": at, "until": until, "next": next, "origin": k.origin, "unread": k.failed, "checked": k.checked, "added": k.at, "stale": k.checked.is_none_or(|c| now() - c > 2 * 86400),
+        "hops": k.hops.iter().map(|h| json!({"id": h.id, "issuer": h.issuer, "issuerName": name(&h.issuer), "grantee": h.grantee, "granteeName": name(&h.grantee), "scope": h.scope, "terms": h.terms, "termsName": h.terms.as_ref().and_then(|t| k.terms[t][0].as_str()), "termsText": h.terms.as_ref().and_then(|t| k.terms[t][1].as_str()), "from": h.from, "to": h.to, "anchored": h.anchored, "stand": h.stand, "revokedAt": h.revoked_at, "partial": h.partial})).collect::<Vec<_>>()})
+}
+
+fn files(v: &[String]) -> Api<Vec<Vec<u8>>> { v.iter().take(12).map(|f| base64::engine::general_purpose::STANDARD.decode(f).map_err(|_| err::form("file"))).collect() }
+fn pack(pile: &BTreeMap<String, Vec<u8>>) -> Vec<u8> { json!(pile.values().map(|v| base64::engine::general_purpose::STANDARD.encode(v)).collect::<Vec<_>>()).to_string().into_bytes() }
+fn unpack(b: &[u8]) -> BTreeMap<String, Vec<u8>> { serde_json::from_slice::<Vec<String>>(b).unwrap_or_default().iter().filter_map(|x| base64::engine::general_purpose::STANDARD.decode(x).ok()).map(|x| (doc::doc_id(&x), x)).collect() }
+
+#[derive(Deserialize)]
+pub struct SetGrant { files: Vec<String>, origin: String, #[serde(default)] dry: bool }
+/// Takes what the derived work's author hands in. Kept: the grants, the entries that show who
+/// their issuers are, and the terms. Never kept: an original, or entries about anything else.
+pub async fn set_grant(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r): Json<SetGrant>) -> Api<Json<Value>> {
+    limit(&app, &a, "grant", 12)?;
+    if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
+    let from = app.db.run(|c| c.query_row("SELECT 1 FROM links WHERE kind='from' AND work=? AND other=?", [&w, &r.origin], |_| Ok(())).optional())?.is_some();
+    if !from { return Err(err::coded(409, "E_ORIGIN")) }
+    let mut b = take(&files(&r.files)?)?;
+    let chain = line(&b)?;
+    let named: HashSet<String> = chain.iter().filter_map(|h| text(h, "history")).collect();
+    let ids: HashSet<String> = chain.iter().map(|h| h.id_hex()).collect();
+    let before = b.pile.len();
+    b.pile.retain(|id, x| doc::accept(x).is_ok_and(|e| match kind(&e).as_str() { "grant" => ids.contains(id), "history" => named.contains(id), "genesis" | "succession" | "migration" => true, _ => false }));
+    let hops = check(&app, &b).await.map_err(|e| err::unread(e.to_string()))?;
+    let k = Kept { badge: String::new(), pile: vec![], origin: Some(r.origin.clone()), hops: hops.clone(), terms: json!(b.terms), at: now(), checked: Some(now()), by: a.clone(), state: String::new(), failed: None };
+    let (st, at) = now_state(&app, &w, &k);
+    if r.dry { return Ok(Json(json!({"state": st, "hop": at, "hops": hops, "originals": b.originals, "extra": before - b.pile.len()}))) }
+    // What can never become right is not put on the page.
+    if ["not-author", "broken", "other-issuer", "other-work"].contains(&st) { return Err(ApiError::new(422, "E_GRANT", st)) }
+    let badge = chain.iter().map(|h| base64::engine::general_purpose::STANDARD.encode(h.bytes())).collect::<Vec<_>>().join(".");
+    let facts = json!({"hops": hops, "terms": b.terms, "root": b.root});
+    app.db.tx(|c| -> rusqlite::Result<()> {
+        c.execute("INSERT OR REPLACE INTO grants(work,badge,package,origin,facts,state,by_account,at,checked_at,read_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?8)", params![w, badge, pack(&b.pile), r.origin, facts.to_string(), st, a, now()])?;
+        c.execute("DELETE FROM grant_watch WHERE work=?", [&w])?;
+        for h in &hops { for x in [h.id.clone(), topic(&h.issuer)] { c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![x, w])?; } }
+        Ok(())
+    })?;
+    said(&app, &w, Some(&r.origin));
+    if let Some(root) = works::author_of(&app, &r.origin) { for h in identity::kept(&app, &root).map(|x| x.0.here).unwrap_or_default() { if h != a { notice(&app, &h, "grant-shown", json!({"from": a, "work": w})) } } }
+    Ok(Json(grant_json(&app, &w)))
+}
+fn said(app: &App, w: &str, o: Option<&str>) { app.bus.say(format!("work:{w}"), "work", json!({"id": w})); if let Some(o) = o { app.bus.say(format!("work:{o}"), "work", json!({"id": o})) } }
+pub async fn drop_grant(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
+    if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
+    let o: Option<Option<String>> = app.db.run(|c| c.query_row("DELETE FROM grants WHERE work=? RETURNING origin", [&w], |r| r.get(0)).optional())?;
+    app.db.run(|c| c.execute("DELETE FROM grant_watch WHERE work=?", [&w]))?;
+    said(&app, &w, o.flatten().as_deref());
+    Ok(Json(json!({})))
+}
+
+/// Reads one kept authorization again and tells whoever is looking.
+async fn again(app: &App, w: &str) {
+    let Some(k) = kept(app, w) else { return };
+    let mut b = Bundle { pile: unpack(&k.pile), ..Default::default() };
+    for x in k.badge.split('.') { if let Ok(x) = base64::engine::general_purpose::STANDARD.decode(x) { let id = doc::doc_id(&x); b.last = Some(id.clone()); b.hops.insert(id, x); } }
+    let f: Value = app.db.run(|c| c.query_row("SELECT facts FROM grants WHERE work=?", [w], |r| r.get::<_, String>(0))).ok().and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
+    b.root = serde_json::from_value(f["root"].clone()).ok();
+    match check(app, &b).await {
+        Ok(h) => { let _ = app.db.run(|c| c.execute("UPDATE grants SET facts=?, checked_at=?, read_at=?, failed_at=NULL WHERE work=?", params![json!({"hops": h, "terms": f["terms"], "root": f["root"]}).to_string(), now(), now(), w])); }
+        Err(e) => { tracing::info!("grant of {w}: {e:#}"); let _ = app.db.run(|c| c.execute("UPDATE grants SET read_at=?1, failed_at=coalesce(failed_at,?1) WHERE work=?2", params![now(), w])); if k.failed.is_none() { said(app, w, k.origin.as_deref()) } return }
+    }
+    if k.failed.is_some() { said(app, w, k.origin.as_deref()) }
+    settle(app, w);
+}
+/// Says so when the state is not what it was.
+fn settle(app: &App, w: &str) {
+    let Some(k) = kept(app, w) else { return };
+    let (st, _) = now_state(app, w, &k);
+    if st == k.state { return }
+    let _ = app.db.run(|c| c.execute("UPDATE grants SET state=? WHERE work=?", [st, w]));
+    said(app, w, k.origin.as_deref());
+    if ["revoked", "upstream", "expired", "soon"].contains(&st) {
+        let mut to = BTreeSet::from([k.by.clone()]);
+        if let Some(r) = k.origin.as_deref().and_then(|o| works::author_of(app, o)) { to.extend(identity::kept(app, &r).map(|x| x.0.here).unwrap_or_default()) }
+        for t in to { notice(app, &t, "grant", json!({"work": w, "state": st})) }
+    }
+}
+/// Wakes when a registry writes something about an authorization or a record on a page, looks at
+/// the clock every few seconds, and reads everything again once a day.
+pub async fn watch(app: Arc<App>) {
+    let mut tick = 0u32;
+    loop {
+        let woke = tokio::time::timeout(Duration::from_secs(5), app.grants_wake.notified()).await.is_ok();
+        let hits: Vec<String> = app.grants_hits.lock().unwrap().drain().collect();
+        let mut todo: BTreeSet<String> = BTreeSet::new();
+        if woke || !hits.is_empty() { for h in hits { let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grant_watch WHERE entry=?")?; let r = s.query_map([&h], |r| r.get(0))?.collect(); r }).unwrap_or_default(); todo.extend(v) } }
+        let t = now();
+        let old: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grants WHERE coalesce(read_at,0)<?1 OR ((state IN ('unknown','waiting') OR failed_at IS NOT NULL) AND coalesce(read_at,0)<?2) LIMIT 10")?; let r = s.query_map([t - 86400, t - 15], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        todo.extend(old);
+        for w in &todo { again(&app, w).await; record_again(&app, w).await; }
+        tick += 1;
+        if tick.is_multiple_of(2) || woke { let all: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grants")?; let r = s.query_map([], |r| r.get(0))?.collect(); r }).unwrap_or_default(); for w in all { settle(&app, &w) } }
+        let waiting: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM records WHERE state<>'ok' AND coalesce(checked_at,0)<? LIMIT 10")?; let r = s.query_map([t - 15], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        for w in waiting { record_again(&app, &w).await }
+    }
+}
+
+// ---------- the record of an original
+
+#[derive(Deserialize)]
+pub struct SetRecord { file: String, entry: Option<String> }
+struct Rec { id: String, content: String, note: Option<String>, whole: bool }
+/// The author ties a Zikaron record to a work: from a record file, an authorization file that
+/// carries it, or the entry itself.
+pub async fn set_record(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r): Json<SetRecord>) -> Api<Json<Value>> {
+    limit(&app, &a, "grant", 12)?;
+    if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
+    let root = works::author_of(&app, &w).ok_or_else(|| err::missing("author"))?;
+    let raw = files(&[r.file])?.remove(0);
+    let mut pile: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if raw.starts_with(b"zikaron-kit-file/1") {
+        let en = kit::parse_one_file(&raw).map_err(|_| err::coded(422, "E_PACKAGE"))?;
+        if !matches!(kit::verify_kit(&en), kit::KitVerdict::Ok { .. }) { return Err(err::coded(422, "E_PACKAGE")) }
+        for (p, x) in &en { if p.starts_with("entries/") { if let Ok(e) = doc::accept(x) { pile.insert(e.id_hex(), x.clone()); } } }
+    } else {
+        let s = raw.iter().position(|c| *c == b'{').map(|i| raw[i..].to_vec()).unwrap_or_default();
+        let s: Vec<u8> = String::from_utf8_lossy(&s).trim_end().as_bytes().to_vec();
+        let e = doc::accept(&s).map_err(|_| err::coded(422, "E_NOT_RECORD"))?;
+        pile.insert(e.id_hex(), s);
+    }
+    let rows: Vec<Rec> = pile.values().filter_map(|x| doc::accept(x).ok()).filter(|e| kind(e) == "history").filter_map(|e| Some(Rec { id: e.id_hex(), content: text(&e, "content")?, note: text(&e, "note_md").map(|n| crate::resolve::clean(&n, 100)), whole: e.body().member("mode").and_then(|m| m.member("mark")).and_then(Z::as_str) == Some("bytes-sha256/1") })).collect();
+    let one = match (&r.entry, rows.len()) {
+        (_, 0) => return Err(err::coded(422, "E_NOT_RECORD")),
+        (Some(id), _) => rows.iter().find(|x| x.id == *id).ok_or_else(|| err::missing("record"))?,
+        (None, 1) => &rows[0],
+        _ => return Ok(Json(json!({"choose": rows.iter().map(|x| json!({"entry": x.id, "content": x.content, "note": x.note})).collect::<Vec<_>>()}))),
+    };
+    let by = doc::accept(&pile[&one.id]).map(|e| signer(&e)).map_err(|_| err::form("record"))?;
+    let keys = identity::kept(&app, &root).map(|x| x.0.keys).unwrap_or_default();
+    if !keys.contains(&by) { return Err(err::coded(422, "E_OTHER_ROOT")) }
+    let facts = json!({"note": one.note, "whole": one.whole, "keys": keys});
+    app.db.tx(|c| -> rusqlite::Result<()> {
+        c.execute("INSERT OR REPLACE INTO records(work,root,entry,content,state,facts,at) VALUES(?,?,?,?,'waiting',?,?)", params![w, root, one.id, one.content, facts.to_string(), now()])?;
+        c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![one.id, w])?;
+        Ok(())
+    })?;
+    record_again(&app, &w).await;
+    for d in derived(&app, &w) { settle(&app, &d) }
+    said(&app, &w, None);
+    Ok(Json(record_json(&app, &w)))
+}
+fn derived(app: &App, w: &str) -> Vec<String> { app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grants WHERE origin=?")?; let r = s.query_map([w], |r| r.get(0))?.collect(); r }).unwrap_or_default() }
+async fn record_again(app: &App, w: &str) {
+    let Some((id, f)) = app.db.run(|c| c.query_row("SELECT entry,facts FROM records WHERE work=?", [w], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()).ok().flatten() else { return };
+    let mut f: Value = serde_json::from_str(&f).unwrap_or_default();
+    let keys: BTreeSet<String> = f["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_string)).collect();
+    let st = match async { let h = heads(app).await?; anchors(app, &h, &keys, &BTreeSet::from([id])).await }.await {
+        Ok((an, _)) => match an.iter().filter(|a| a["verdict"] == "counted").min_by_key(|a| a["blockTimestamp"].as_i64()) { Some(a) => { f["time"] = a["blockTimestamp"].clone(); f["tx"] = a["tx"].clone(); f["chain"] = a["chainId"].clone(); "ok" } None => "waiting" },
+        Err(_) => "unknown",
+    };
+    let was: Option<String> = app.db.run(|c| c.query_row("SELECT state FROM records WHERE work=?", [w], |r| r.get(0)).optional()).ok().flatten();
+    let _ = app.db.run(|c| c.execute("UPDATE records SET state=?, facts=?, checked_at=? WHERE work=?", params![st, f.to_string(), now(), w]));
+    if was.as_deref() != Some(st) { said(app, w, None) }
+}
+pub fn record_json(app: &App, w: &str) -> Value {
+    // A record counts only while its owner is still the verified author.
+    let root = works::author_of(app, w);
+    app.db.run(|c| c.query_row("SELECT root,entry,content,state,facts FROM records WHERE work=?", [w], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(); Ok((r.get::<_, String>(0)?, json!({"entry": r.get::<_, String>(1)?, "content": r.get::<_, String>(2)?, "state": r.get::<_, String>(3)?, "note": f["note"], "whole": f["whole"], "at": f["time"], "tx": f["tx"], "chain": f["chain"]}))) }).optional()).ok().flatten().filter(|(r, _)| root.as_deref() == Some(r)).map(|x| x.1).unwrap_or(Value::Null)
+}
+pub async fn drop_record(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
+    if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
+    app.db.run(|c| c.execute("DELETE FROM records WHERE work=?", [&w]))?;
+    for d in derived(&app, &w) { settle(&app, &d) }
+    said(&app, &w, None);
+    Ok(Json(json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn h(issuer: &str, grantee: &str) -> Hop { Hop { issuer: issuer.into(), grantee: grantee.into(), work: "w".into(), stand: "ok".into(), from: Some(100), to: Some(10_000_000), ..Default::default() } }
+    fn o() -> Origin { Origin::Author("a".into(), Some("w".into())) }
+    #[test]
+    fn states() {
+        let v = vec![h("a", "b"), h("b", "c")];
+        assert_eq!(state(&v, Some("c"), o(), 1000).0, "ok");
+        assert_eq!(state(&v, Some("x"), o(), 1000).0, "not-author");
+        assert_eq!(state(&v, Some("c"), Origin::Author("z".into(), None), 1000).0, "other-issuer");
+        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), None), 1000).0, "no-record");
+        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), Some("y".into())), 1000).0, "other-work");
+        assert_eq!(state(&v, Some("c"), o(), 50).0, "early");
+        assert_eq!(state(&v, Some("c"), o(), 10_000_000 - 100).0, "soon");
+        assert_eq!(state(&v, Some("c"), o(), 10_000_001).0, "upstream");
+        let mut x = v.clone(); x[0].to = None; assert_eq!(state(&x, Some("c"), o(), 10_000_001), ("expired", Some(1)));
+        let mut x = v.clone(); x[0].stand = "revoked".into(); assert_eq!(state(&x, Some("c"), o(), 1000), ("upstream", Some(0)));
+        let mut x = v.clone(); x[1].stand = "revoked".into(); assert_eq!(state(&x, Some("c"), o(), 1000), ("revoked", Some(1)));
+        let mut x = v.clone(); x[1].stand = "waiting".into(); assert_eq!(state(&x, Some("c"), o(), 1000).0, "waiting");
+        let mut x = v; x[0].stand = "broken".into(); assert_eq!(state(&x, Some("c"), o(), 1000).0, "broken");
+    }
+}

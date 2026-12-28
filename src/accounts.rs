@@ -1,0 +1,293 @@
+//! Accounts. An account is an address that signed a text: the address of a wallet, or of a key
+//! the browser made from twelve words. The server never sees either.
+use crate::db::now;
+use crate::error::{self as err, Api};
+use crate::identity::{self, ROLE_HERE};
+use crate::resolve::clean;
+use crate::web::{limit, token_hash, Me, Maybe, Visitor, S};
+use crate::App;
+use akhuzan_market::{crypto, eth};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use rusqlite::{params, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub fn iso(t: i64) -> String {
+    let (d, s) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let z = d + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{day:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+pub fn address(s: &str) -> Api<String> { eth::parse_address(s).ok_or_else(|| err::form("address")) }
+
+/// Stores a text to be signed and hands it back with its nonce. Each can be used once.
+pub fn ask(app: &App, address: &str, purpose: &str, data: Option<Value>, text: impl FnOnce(&str) -> String) -> Api<(String, String)> {
+    let nonce = crypto::hex_encode(&crypto::random::<16>()?);
+    let message = text(&nonce);
+    app.db.run(|c| c.execute("INSERT INTO nonces VALUES(?,?,?,?,?,?)", params![nonce, address, purpose, message, data.map(|d| d.to_string()), now() + 600]))?;
+    Ok((message, nonce))
+}
+/// Spends a nonce: the text that was asked for, and what was kept with it.
+pub fn answer(app: &App, nonce: &str, purpose: &str) -> Api<(String, String, Option<Value>)> {
+    let r: Option<(String, String, Option<String>)> = app.db.run(|c| c.query_row("DELETE FROM nonces WHERE nonce=? AND purpose=? AND expires_at>? RETURNING address,message,data", params![nonce, purpose, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())?;
+    let (a, m, d) = r.ok_or_else(|| err::coded(400, "E_STALE"))?;
+    Ok((a, m, d.and_then(|d| serde_json::from_str(&d).ok())))
+}
+pub fn signed_by(message: &str, signature: &str, who: &str) -> bool {
+    eth::parse_signature(signature).ok().and_then(|s| eth::recover_personal(message, &s).ok()).as_deref() == Some(who)
+}
+
+#[derive(Deserialize)]
+pub struct Challenge { address: String }
+pub async fn challenge(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Json(q): Json<Challenge>) -> Api<Json<Value>> {
+    limit(&app, &ip, "sign-in", 30)?;
+    let a = address(&q.address)?;
+    let (o, h) = (app.cfg.origin.clone(), app.cfg.host().to_string());
+    let (message, nonce) = ask(&app, &a, "login", None, |n| format!("{h} wants you to sign in with your Ethereum account:\n{}\n\nSign in to Nedavah. This signs you in only; it sends no transaction and moves no funds.\n\nURI: {o}\nVersion: 1\nChain ID: 1\nNonce: {n}\nIssued At: {}", eth::checksum(&a), iso(now())))?;
+    Ok(Json(json!({"message": message, "nonce": nonce})))
+}
+#[derive(Deserialize)]
+pub struct Login { address: String, nonce: String, signature: String, kind: String }
+pub async fn login(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Json(q): Json<Login>) -> Api<Json<Value>> {
+    limit(&app, &ip, "sign-in", 30)?;
+    let a = address(&q.address)?;
+    let kind = match q.kind.as_str() { "words" => "words", "wallet" => "wallet", _ => return Err(err::form("kind")) };
+    let (who, message, _) = answer(&app, &q.nonce, "login")?;
+    if who != a || !signed_by(&message, &q.signature, &a) { return Err(err::coded(403, "E_SIGNATURE")) }
+    let token = crate::web::b64(&crypto::random::<32>()?);
+    let new = app.db.tx(|c| -> rusqlite::Result<bool> {
+        let n = c.execute("INSERT OR IGNORE INTO accounts(address,kind,created_at) VALUES(?,?,?)", params![a, kind, now()])?;
+        c.execute("INSERT INTO sessions VALUES(?,?,?,?)", params![token_hash(&token), a, now(), now() + 30 * 86400])?;
+        c.execute("DELETE FROM sessions WHERE address=?1 AND token NOT IN (SELECT token FROM sessions WHERE address=?1 ORDER BY created_at DESC LIMIT 20)", [&a])?;
+        Ok(n > 0)
+    })?;
+    Ok(Json(json!({"token": token, "new": new, "me": mine(&app, &a)?})))
+}
+pub async fn logout(State(app): S, h: axum::http::HeaderMap) -> Api<Json<Value>> {
+    if let Some(t) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) { app.db.run(|c| c.execute("DELETE FROM sessions WHERE token=?", [token_hash(t)]))?; }
+    Ok(Json(json!({})))
+}
+
+/// How an account is shown to others.
+pub fn card(app: &App, a: &str) -> Value { cards(app, &[a.to_string()]).remove(a).unwrap_or_else(|| json!({"address": a})) }
+pub fn cards(app: &App, who: &[String]) -> HashMap<String, Value> {
+    let mut m = HashMap::new();
+    for a in who {
+        if m.contains_key(a) { continue }
+        let r = app.db.run(|c| c.query_row("SELECT handle,name,avatar,suspended FROM accounts WHERE address=?", [a], |r| Ok(json!({"address": a, "handle": r.get::<_, Option<String>>(0)?, "name": r.get::<_, String>(1)?, "avatar": r.get::<_, Option<String>>(2)?, "off": r.get::<_, bool>(3)?}))).optional()).ok().flatten();
+        if let Some(mut v) = r {
+            if let Some(root) = identity::root_of(app, a) {
+                let ok: Vec<Value> = crate::bindings::of_root(app, &root).iter().filter(|b| b.state == "ok").map(crate::bindings::public).collect();
+                v["root"] = json!(root);
+                v["verified"] = json!(ok);
+            }
+            m.insert(a.clone(), v);
+        }
+    }
+    m
+}
+fn mine(app: &App, a: &str) -> Api<Value> {
+    let mut v = card(app, a);
+    app.db.run(|c| c.query_row("SELECT kind,bio,dm,receipts,handle_at,supports_shown,created_at FROM accounts WHERE address=?", [a], |r| {
+        v["kind"] = json!(r.get::<_, String>(0)?); v["bio"] = json!(r.get::<_, String>(1)?); v["dm"] = json!(r.get::<_, String>(2)?); v["receipts"] = json!(r.get::<_, bool>(3)?);
+        v["handleAt"] = json!(r.get::<_, Option<i64>>(4)?); v["supportsShown"] = json!(r.get::<_, bool>(5)?); v["created"] = json!(r.get::<_, i64>(6)?); Ok(())
+    }))?;
+    v["unread"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM notices WHERE account=? AND read=0", [a], |r| r.get::<_, i64>(0)))?);
+    v["admin"] = json!(app.cfg.admins.iter().any(|x| x == a));
+    v["messages"] = json!(app.db.run(|c| c.query_row("SELECT mode FROM message_keys WHERE address=?", [a], |r| r.get::<_, String>(0)).optional())?);
+    Ok(v)
+}
+pub async fn me(State(app): S, Me(a): Me) -> Api<Json<Value>> { Ok(Json(mine(&app, &a)?)) }
+
+#[derive(Deserialize)]
+pub struct Save { name: Option<String>, bio: Option<String>, dm: Option<String>, receipts: Option<bool>, #[serde(rename = "supportsShown")] shown: Option<bool> }
+pub async fn save(State(app): S, Me(a): Me, Json(q): Json<Save>) -> Api<Json<Value>> {
+    if q.dm.as_deref().is_some_and(|d| !["all", "followed", "none"].contains(&d)) { return Err(err::form("dm")) }
+    let bio = q.bio.map(|b| b.lines().map(|l| clean(l, 300)).collect::<Vec<_>>().join("\n").trim().chars().take(500).collect::<String>());
+    app.db.run(|c| c.execute("UPDATE accounts SET name=coalesce(?,name), bio=coalesce(?,bio), dm=coalesce(?,dm), receipts=coalesce(?,receipts), supports_shown=coalesce(?,supports_shown) WHERE address=?", params![q.name.map(|n| clean(&n, 30)), bio, q.dm, q.receipts, q.shown, a]))?;
+    Ok(Json(mine(&app, &a)?))
+}
+
+// ---------- @handles
+
+const KEPT: &[&str] = &["nedavah", "admin", "official", "support", "zikaron", "eravon", "galeed", "akhuzan", "help", "system", "moderator", "root", "me", "settings", "messages", "about", "rules", "null", "undefined"];
+pub fn good_handle(h: &str) -> bool { (3..=20).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && h.bytes().any(|b| b.is_ascii_lowercase()) && !KEPT.contains(&h) }
+fn why_not(app: &App, h: &str, me: Option<&str>) -> Api<Option<&'static str>> {
+    if !good_handle(h) { return Ok(Some("form")) }
+    let by: Option<String> = app.db.run(|c| c.query_row("SELECT address FROM accounts WHERE handle=?1 UNION SELECT address FROM old_handles WHERE handle=?1 AND until>?2", params![h, now()], |r| r.get(0)).optional())?;
+    Ok(by.filter(|b| Some(b.as_str()) != me).map(|_| "taken"))
+}
+pub async fn free(State(app): S, Maybe(me): Maybe, Path(h): Path<String>) -> Api<Json<Value>> { Ok(Json(json!({"no": why_not(&app, &h.to_lowercase(), me.as_deref())?}))) }
+#[derive(Deserialize)]
+pub struct Handle { handle: String }
+/// Changing is allowed once a week. The old name stays with its owner for ninety days, so that
+/// nobody can step into it.
+pub async fn handle(State(app): S, Me(a): Me, Json(q): Json<Handle>) -> Api<Json<Value>> {
+    let h = q.handle.trim().trim_start_matches('@').to_lowercase();
+    match why_not(&app, &h, Some(&a))? { Some("form") => return Err(err::form("handle")), Some(_) => return Err(err::taken("handle")), None => {} }
+    app.db.tx(|c| -> Api<()> {
+        let (old, at): (Option<String>, Option<i64>) = c.query_row("SELECT handle,handle_at FROM accounts WHERE address=?", [&a], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if old.as_deref() == Some(&h) { return Ok(()) }
+        if old.is_some() && at.is_some_and(|t| now() - t < 7 * 86400) { return Err(err::coded(409, "E_WAIT")) }
+        if let Some(o) = &old { c.execute("INSERT OR REPLACE INTO old_handles VALUES(?,?,?)", params![o, a, now() + 90 * 86400])?; }
+        c.execute("DELETE FROM old_handles WHERE handle=?", [&h])?;
+        c.execute("UPDATE accounts SET handle=?, handle_at=? WHERE address=?", params![h, now(), a]).map_err(|_| err::taken("handle"))?;
+        Ok(())
+    })?;
+    Ok(Json(mine(&app, &a)?))
+}
+
+pub async fn avatar(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
+    limit(&app, &a, "image", 20)?;
+    let sha = picture_in(&app, &a, &body, 512)?;
+    app.db.run(|c| c.execute("UPDATE accounts SET avatar=? WHERE address=?", params![sha, a]))?;
+    Ok(Json(mine(&app, &a)?))
+}
+pub async fn no_avatar(State(app): S, Me(a): Me) -> Api<Json<Value>> { app.db.run(|c| c.execute("UPDATE accounts SET avatar=NULL WHERE address=?", [&a]))?; Ok(Json(mine(&app, &a)?)) }
+/// Decodes, shrinks and writes the picture anew, so nothing hidden in the file is kept.
+pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(body)).with_guessed_format().map_err(|_| err::form("image"))?;
+    let mut l = image::Limits::default();
+    l.max_image_width = Some(8000); l.max_image_height = Some(8000); l.max_alloc = Some(300 << 20);
+    r.limits(l);
+    let img = r.decode().map_err(|_| err::form("image"))?.thumbnail(side, side).to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img).map_err(|_| err::form("image"))?;
+    let sha = crypto::hex_encode(&crypto::sha256(&out));
+    app.db.run(|c| c.execute("INSERT OR IGNORE INTO images VALUES(?,?,?,?,?,?)", params![sha, out, img.width(), img.height(), by, now()]))?;
+    Ok(sha)
+}
+pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
+    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha.trim_end_matches(".jpg")], |r| r.get(0)).optional())?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "public, max-age=86400")], b.ok_or_else(|| err::missing("picture"))?).into_response())
+}
+
+// ---------- notices
+
+/// Tells an account something. Nothing reaches a person from somebody they have blocked, and a
+/// follow is told once however often it is taken back and given again.
+pub fn notice(app: &App, to: &str, kind: &str, data: Value) {
+    if let Some(f) = data["from"].as_str() {
+        if blocked(app, to, f) { return }
+        if kind == "follow" && app.db.run(|c| c.query_row("SELECT 1 FROM notices WHERE account=? AND kind='follow' AND json_extract(data,'$.from')=?", [to, f], |_| Ok(())).optional()).ok().flatten().is_some() { return }
+    }
+    let id = app.db.run(|c| { if c.query_row("SELECT 1 FROM accounts WHERE address=?", [to], |_| Ok(())).optional()?.is_none() { return Ok(None) } c.execute("INSERT INTO notices(account,kind,data,at) VALUES(?,?,?,?)", params![to, kind, data.to_string(), now()])?; Ok(Some(c.last_insert_rowid())) }).ok().flatten();
+    if let Some(id) = id { app.bus.me(to, "notice", json!({"id": id, "kind": kind})) }
+}
+#[derive(Deserialize)]
+pub struct Before { before: Option<i64> }
+pub async fn notices(State(app): S, Me(a): Me, Query(q): Query<Before>) -> Api<Json<Value>> {
+    let mut v: Vec<Value> = app.db.run(|c| { let mut s = c.prepare("SELECT id,kind,data,at,read FROM notices WHERE account=? AND id<? ORDER BY id DESC LIMIT 50")?; let r = s.query_map(params![a, q.before.unwrap_or(i64::MAX)], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "data": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or_default(), "at": r.get::<_, i64>(3)?, "read": r.get::<_, bool>(4)?})))?.collect(); r })?;
+    for n in &mut v { if let Some(w) = n["data"]["from"].as_str().map(str::to_string) { n["from"] = card(&app, &w) } if let Some(w) = n["data"]["work"].as_str().map(str::to_string) { n["title"] = json!(crate::works::title(&app, &w)) } }
+    Ok(Json(json!({"notices": v})))
+}
+pub async fn notices_read(State(app): S, Me(a): Me) -> Api<Json<Value>> {
+    app.db.run(|c| c.execute("UPDATE notices SET read=1 WHERE account=?", [&a]))?;
+    app.bus.me(&a, "notices-read", json!({}));
+    Ok(Json(json!({})))
+}
+
+// ---------- following, keeping, blocking
+
+pub async fn lists(State(app): S, Me(a): Me) -> Api<Json<Value>> {
+    let col = |sql: &str| app.db.run(|c| { let mut s = c.prepare(sql)?; let r = s.query_map([&a], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>(); r });
+    let (f, s) = (col("SELECT target FROM follows WHERE account=? ORDER BY at DESC")?, col("SELECT work FROM saves WHERE account=? ORDER BY at DESC")?);
+    let p = col("SELECT DISTINCT root FROM supports WHERE account=? ORDER BY id DESC")?;
+    let who: Vec<String> = f.iter().filter(|t| !identity_follow(&app, t)).cloned().collect();
+    let cards = cards(&app, &who);
+    Ok(Json(json!({"follows": f, "saves": s, "supports": p, "people": cards, "works": crate::works::cards(&app, &s)})))
+}
+fn identity_follow(app: &App, t: &str) -> bool { identity::kept(app, t).is_some() }
+/// A follow is of an identity's root, or of a site account that has none.
+pub async fn follow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> {
+    let t = address(&t)?;
+    if t == a || identity::root_of(&app, &a).as_deref() == Some(&t) { return Err(err::form("self")) }
+    let known = identity_follow(&app, &t) || app.db.run(|c| c.query_row("SELECT 1 FROM accounts WHERE address=?", [&t], |_| Ok(())).optional())?.is_some();
+    if !known { return Err(err::missing("account")) }
+    let n = app.db.run(|c| c.execute("INSERT OR IGNORE INTO follows VALUES(?,?,?)", params![a, t, now()]))?;
+    if n > 0 { let to = identity::kept(&app, &t).map(|x| x.0.here).unwrap_or_else(|| vec![t.clone()]); for h in to { notice(&app, &h, "follow", json!({"from": a})) } }
+    Ok(Json(json!({})))
+}
+pub async fn unfollow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM follows WHERE account=? AND target=?", params![a, t.to_lowercase()]))?; Ok(Json(json!({}))) }
+pub async fn keep(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
+    if crate::works::title(&app, &w).is_none() { return Err(err::missing("work")) }
+    app.db.run(|c| c.execute("INSERT OR IGNORE INTO saves VALUES(?,?,?)", params![a, w, now()]))?; Ok(Json(json!({})))
+}
+pub async fn unkeep(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM saves WHERE account=? AND work=?", params![a, w]))?; Ok(Json(json!({}))) }
+pub async fn block(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
+    let w = address(&w)?;
+    if w == a { return Err(err::form("self")) }
+    app.db.run(|c| c.execute("INSERT OR IGNORE INTO blocks VALUES(?,?,?)", params![a, w, now()]))?; Ok(Json(json!({})))
+}
+pub async fn unblock(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM blocks WHERE account=? AND other=?", params![a, w.to_lowercase()]))?; Ok(Json(json!({}))) }
+pub async fn blocks(State(app): S, Me(a): Me) -> Api<Json<Value>> {
+    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT other FROM blocks WHERE account=? ORDER BY at DESC")?; let r = s.query_map([&a], |r| r.get(0))?.collect(); r })?;
+    Ok(Json(json!({"blocks": v.iter().map(|x| card(&app, x)).collect::<Vec<_>>()})))
+}
+pub fn blocked(app: &App, by: &str, other: &str) -> bool { app.db.run(|c| c.query_row("SELECT 1 FROM blocks WHERE account=? AND other=?", [by, other], |_| Ok(())).optional()).ok().flatten().is_some() }
+
+// ---------- people
+
+pub fn find(app: &App, who: &str) -> Option<String> {
+    let w = who.trim().trim_start_matches('@').to_lowercase();
+    if let Some(a) = eth::parse_address(&w) { return app.db.run(|c| c.query_row("SELECT address FROM accounts WHERE address=?", [&a], |r| r.get(0)).optional()).ok().flatten() }
+    app.db.run(|c| c.query_row("SELECT address FROM accounts WHERE handle=?1 UNION SELECT address FROM old_handles WHERE handle=?1 AND until>?2 LIMIT 1", params![w, now()], |r| r.get(0)).optional()).ok().flatten()
+}
+pub async fn person(State(app): S, Maybe(me): Maybe, Path(who): Path<String>) -> Api<Json<Value>> {
+    let a = find(&app, &who).ok_or_else(|| err::missing("account"))?;
+    let mut v = card(&app, &a);
+    let (bio, dm, shown, at): (String, String, bool, i64) = app.db.run(|c| c.query_row("SELECT bio,dm,supports_shown,created_at FROM accounts WHERE address=?", [&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+    v["bio"] = json!(bio);
+    v["created"] = json!(at);
+    let target = v["root"].as_str().unwrap_or(&a).to_string();
+    v["followers"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [&target], |r| r.get::<_, i64>(0)))?);
+    v["mayWrite"] = json!(match (&me, dm.as_str()) { (None, _) => true, (Some(m), _) if *m == a => false, (Some(m), _) if blocked(&app, &a, m) => false, (_, "none") => false, (Some(m), "followed") => crate::chat::follows(&app, &a, m), _ => true });
+    v["blocked"] = json!(me.as_ref().is_some_and(|m| blocked(&app, m, &a)));
+    if shown { v["supports"] = json!(crate::support::by_account(&app, &a)) }
+    Ok(Json(v))
+}
+#[derive(Deserialize)]
+pub struct Find { q: String }
+pub async fn people(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Query(q): Query<Find>) -> Api<Json<Value>> {
+    limit(&app, &ip, "find", 120)?;
+    let w = q.q.trim().trim_start_matches('@').to_lowercase();
+    if w.is_empty() { return Ok(Json(json!({"people": []}))) }
+    let like = format!("%{}%", w.replace(['%', '_', '\\'], ""));
+    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT address FROM accounts WHERE suspended=0 AND handle IS NOT NULL AND (handle LIKE ?1 OR lower(name) LIKE ?1 OR address=?2) ORDER BY handle<>?2, length(handle) LIMIT 12")?; let r = s.query_map(params![like, w], |r| r.get(0))?.collect(); r })?;
+    Ok(Json(json!({"people": v.iter().map(|x| card(&app, x)).collect::<Vec<_>>()})))
+}
+
+// ---------- the account and a Zikaron identity
+
+#[derive(Deserialize)]
+pub struct Root { root: String, role: Option<String>, address: Option<String>, signature: Option<String> }
+/// The account signs that the identity may name it; the owner pastes the line into Zikaron; the
+/// chain then shows both sides. The same line is made for the payout address.
+pub async fn identity(State(app): S, Me(a): Me, Json(q): Json<Root>) -> Api<Json<Value>> {
+    limit(&app, &a, "identity", 60)?;
+    let r = crate::resolve::markers(&q.root).into_iter().next().unwrap_or_else(|| q.root.trim().to_lowercase());
+    if !identity::is_root(&r) { return Err(err::form("root")) }
+    let role = match q.role.as_deref() { None | Some(ROLE_HERE) => ROLE_HERE, Some("payout") => "payout", _ => return Err(err::form("role")) };
+    let who = match (&q.address, role) { (Some(x), "payout") => address(x)?, _ => a.clone() };
+    let (sign, line) = identity::consent_text(&r, &who, role);
+    if let Some(s) = &q.signature {
+        if !signed_by(&sign, s, &who) { return Err(err::coded(403, "E_SIGNATURE")) }
+        return Ok(Json(json!({"line": format!("{line}{}", s.to_lowercase())})))
+    }
+    let au = identity::refresh(&app, &r).await.map_err(|e| err::unread(e.to_string()))?;
+    let app2: Arc<App> = app.clone(); let r2 = r.clone();
+    tokio::spawn(async move { crate::bindings::check_all(&app2, &r2, false).await });
+    Ok(Json(json!({"root": r, "sign": sign, "exists": au.since.is_some(), "mine": au.here.contains(&a), "author": crate::works::author_json(&app, &r)})))
+}

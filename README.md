@@ -1,0 +1,52 @@
+# nedavah
+
+Authors put up their own works; readers support them directly.
+
+Works stay where they were published. This site keeps links, identities, a way to pay an author straight from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the authors who want one.
+
+A prototype. It runs on a test chain; nothing is deployed, and the monthly contract has not been audited.
+
+## Run the sample
+
+```
+sh tools/kernel.sh                 # the trading kernel, at its pinned revision
+cargo build
+node tools/world.mjs --fresh       # a test chain, stand-in platforms, the site; about two minutes
+```
+
+The site is at http://localhost:8800 and its control room at http://localhost:8800/stage. Everything runs on this machine: the chain is a throwaway one with the real Zikaron, Galeed and Eravon contracts, identities and orders are made with the real command-line programs in `kit/`, and the coins are test coins. The first run builds those programs and contracts from checkouts of [Eravon](https://github.com/kaptonia/eravon) and [Zikaron](https://github.com/kaptonia/zikaron) beside this one; `tools/world/README.md` names the settings. The public repositories do not carry two small data files it reads, `reference/multicall3/runtime.hex` and `tools/gauges/anvil-world/data/succession-book.init.hex`, so for now the sample cannot be built from them alone. The site itself can.
+
+Ctrl-C stops it all; `node tools/world.mjs` goes on from there.
+
+## Check
+
+```
+cargo test
+node tools/words.mjs               # both languages have every word, every error has one
+(cd contracts && forge test --offline)   # monthly support, the contract
+node tools/attacks.mjs             # attacks that once worked, replayed
+node tools/months.mjs              # subscriptions through several months; moves the sample's clock
+node tools/flows.mjs               # real clicks through every road; the sample must be running
+node tools/quiet.mjs               # an open page sends next to nothing
+node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
+```
+
+## Parts
+
+| Where | What |
+|---|---|
+| `src/identity.rs`, `bindings.rs` | an author's identity from the chain, and the marker on each platform |
+| `src/resolve.rs`, `fetch.rs` | reading works and profiles from public pages |
+| `src/support.rs` | where to pay, read anew each time it is asked, and names on payments |
+| `contracts/`, `src/monthly.rs`, `web/js/sub.js` | monthly support: the contract, what is asked before each charge, the reader's side |
+| `src/grants.rs` | chains of authorization for derivative works |
+| `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
+| `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |
+| `web/js/rank.js` | what to show today, worked out in the browser |
+| `tools/world.mjs`, `scene.mjs` | the sample world |
+
+A real deployment needs a `config.toml` with its chains and their nodes, a secret, the address of the default guild, and for monthly support the contract's address and a file with the trigger key; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+
+## License
+
+[MIT](LICENSE). `vendor/` holds Zikaron's crates under their own copy of it; the licenses of the fonts and scripts in `web/vendor/` are beside them or at their heads.

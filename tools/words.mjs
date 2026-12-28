@@ -1,0 +1,9 @@
+// 核对：两种语言的键一一对应；代码里用到的字都有；没有用到的列出来。
+import { readFileSync, readdirSync } from 'node:fs'; globalThis.localStorage = { getItem: () => null };
+const { zh, en } = await import('../web/js/words.js'); let bad = 0; const no = m => { console.log(m); bad++; };
+const walk = (a, b, p) => { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const q = p ? p + '.' + k : k; if (!(k in a) || !(k in b)) no('缺 ' + q); else if (typeof a[k] !== typeof b[k]) no('不同类 ' + q); else if (a[k] && typeof a[k] === 'object') walk(a[k], b[k], q); else if (typeof a[k] === 'function' && a[k].length !== b[k].length) no('参数不同 ' + q); } }; walk(zh, en, '');
+const src = readdirSync(new URL('../web/js/', import.meta.url)).filter(f => f.endsWith('.js') && f !== 'words.js').map(f => [f, readFileSync(new URL('../web/js/' + f, import.meta.url), 'utf8')]), used = new Set();
+for (const [f, t] of src) for (const m of t.matchAll(/\bS((?:\.[A-Za-z_]\w*)+)/g)) { let v = zh, p = ''; for (const k of m[1].slice(1).split('.')) { if (v === undefined || v === null) break; if (typeof v === 'function' || typeof v === 'string' || Array.isArray(v)) break; p += '.' + k; if (!(k in v)) { no(`${f}: S${p} 没有这个字`); break; } v = v[k]; } used.add(p.slice(1)); }
+const all = []; const leaf = (o, p) => { for (const [k, v] of Object.entries(o)) { const q = p ? p + '.' + k : k; if (v && typeof v === 'object' && !Array.isArray(v)) leaf(v, q); else all.push(q); } }; leaf(zh, ''); const spare = all.filter(k => ![...used].some(u => u === k || k.startsWith(u + '.')));
+if (process.argv.includes('--spare')) console.log('没有用到：' + spare.join(' ')); const E = new Set(readdirSync(new URL('../src/', import.meta.url)).flatMap(f => [...readFileSync(new URL('../src/' + f, import.meta.url), 'utf8').matchAll(/"(E_[A-Z_]+)"/g)].map(m => m[1]))); for (const e of E) if (!(e in zh.err) && e !== 'E_TITLE') no('服务器会答而没有字：' + e);
+console.log(bad ? bad + ' 处' : '齐了'); process.exit(bad ? 1 : 0);
