@@ -59,8 +59,9 @@ fn name_of(payer: &str, salt: &str) -> String { format!("0x{}", hex_encode(&kecc
 
 // ---------- what is kept
 
-/// `opening` handed out, and perhaps on its way; `active`; `stopped` over here though the plan
-/// may stand on the chain; `cancelled` ended on the chain; `ended` ran its months.
+/// `opening` handed out, and on its way once it has a `tx`; `failed` never came to be; `active`;
+/// `stopped` over here though the plan may stand on the chain; `cancelled` ended on the chain;
+/// `ended` ran its months. `end` is 0 until the chain has shown the plan.
 struct Sub { id: String, chain: u64, root: String, payer: String, to: String, amount: String, account: String, work: Option<String>, name: String, words: String, seen: String, project: Option<String>, company: Option<String>, said: i64, state: String, reason: Option<String>, began: i64, months: i64, end: i64, last: i64, paid: i64, missed: i64, tx: String }
 const COLS: &str = "id,chain,root,payer,to_address,amount,account,work,name,words,state,reason,began,months,end_month,last_month,paid_at,missed,tx,seen,project,company,said_month";
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, chain: r.get::<_, i64>(1)? as u64, root: r.get(2)?, payer: r.get(3)?, to: r.get(4)?, amount: r.get(5)?, account: r.get(6)?, work: r.get(7)?, name: r.get(8)?, words: r.get(9)?, state: r.get(10)?, reason: r.get(11)?, began: r.get(12)?, months: r.get(13)?, end: r.get(14)?, last: r.get(15)?, paid: r.get(16)?, missed: r.get(17)?, tx: r.get(18)?, seen: r.get(19)?, project: r.get(20)?, company: r.get(21)?, said: r.get(22)? }) }
@@ -71,8 +72,11 @@ fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"
 /// A project that is done takes no more, as far as this site goes. The author can end the plans
 /// on the chain in one go, a company by its proposal; until then each reader is told how to.
 pub fn closed_for(app: &App, wh: &str, k: &str, why: &str) { for s in get(app, &format!("{wh} AND state='active'"), [k]) { put(app, &s, "stopped", Some(why)); say(app, &s, why) } }
+/// The payee can still take a month by it, whatever this site says of it.
+const ALIVE: &str = "state IN ('active','stopped') AND last_month<end_month AND end_month>=";
+fn alive(s: &Sub) -> bool { ["active", "stopped"].contains(&s.state.as_str()) && s.last < s.end && s.end >= month_of(now()) }
 /// The plans that still stand on the chain: their names and what each brings a month.
-pub fn standing(app: &App, wh: &str, k: &str) -> Vec<(String, u128)> { get(app, &format!("{wh} AND state IN ('active','stopped') AND end_month>=?2"), params![k, month_of(now())]).into_iter().map(|s| (s.id, s.amount.parse().unwrap_or(0))).collect() }
+pub fn standing(app: &App, wh: &str, k: &str) -> Vec<(String, u128)> { get(app, &format!("{wh} AND {ALIVE}?2"), params![k, month_of(now())]).into_iter().map(|s| (s.id, s.amount.parse().unwrap_or(0))).collect() }
 fn paid(s: &Sub) -> support::Paid<'_> { support::Paid { plan: &s.id, chain: s.chain, root: &s.root, payer: &s.payer, to: &s.to, work: s.work.as_deref(), project: s.project.as_deref(), account: &s.account, name: &s.name, words: &s.words, seen: &s.seen } }
 /// From when the author can take the next month, if there is one.
 fn due(s: &Sub) -> Option<i64> { let at = start_of(s.last + 1).max(s.paid + APART).max(start_of(month_of(now()))); (month_of(at) <= s.end).then_some(at) }
@@ -109,15 +113,16 @@ fn contract(app: &App, chain: u64) -> Api<(&ChainCtx, &str)> { let c = app.chain
 #[derive(Deserialize)]
 pub struct Ask { chain: u64, payer: String }
 /// What a wallet needs to know to sign its permission: how much is still promised to other
-/// authors out of the same allowance, and how the coin names itself.
-pub async fn before(State(app): S, Me(_): Me, Query(q): Query<Ask>) -> Api<Json<Value>> {
+/// authors out of the same allowance, and how the coin names itself. What stands on the chain was
+/// opened by that very wallet; what is only on its way counts for the account that said so.
+pub async fn before(State(app): S, Me(a): Me, Query(q): Query<Ask>) -> Api<Json<Value>> {
     let (c, at) = contract(&app, q.chain)?;
     let p = parse_address(&q.payer).ok_or_else(|| err::form("payer"))?;
     let u = &c.cfg.usdc;
     let ask = |d: String| async move { c.rpc.eth_call(u, &d).await.map_err(|e| err::unread(e.to_string())) };
     let (n, name, version, allowed) = tokio::try_join!(ask(format!("{}{}", call("nonces(address)"), pad(&p))), ask(call("name()")), ask(call("version()")), ask(format!("{}{}{}", call("allowance(address,address)"), pad(&p), pad(at))))?;
     let m = month_of(now());
-    let owed: u128 = get(&app, "chain=? AND payer=? AND (state='active' OR state='opening' AND tx<>'')", params![q.chain as i64, p]).iter().map(|s| s.amount.parse::<u128>().unwrap_or(0) * if s.state == "active" { (s.end - s.last.max(m - 1)).max(0) } else { s.months } as u128).sum();
+    let owed: u128 = get(&app, &format!("chain=?1 AND payer=?2 AND (state='opening' AND tx<>'' AND account=?3 OR {ALIVE}?4)"), params![q.chain as i64, p, a, m]).iter().map(|s| s.amount.parse::<u128>().unwrap_or(0) * if s.state == "opening" { s.months } else { (s.end - s.last.max(m - 1)).max(0) } as u128).sum();
     Ok(Json(json!({"now": now(), "nonce": num(&n).to_string(), "name": text(&name), "version": text(&version), "allowed": num(&allowed).to_string(), "owed": owed.to_string()})))
 }
 #[derive(Deserialize)]
@@ -135,7 +140,9 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     if asked != q.amount { return Err(err::coded(409, "E_PRICE")) }
     let to = payee.to;
     if to == payer { return Err(err::form("yourself")) }
-    if !get(&app, "root=? AND payer=? AND project IS ? AND (state='active' OR state='opening' AND tx<>'' AND began>?)", params![root, payer, q.project, now() - 3600]).is_empty() { return Err(err::coded(409, "E_SUBSCRIBED")) }
+    // One at a time: while an earlier plan stands on the chain the payee could take both months.
+    let had = get(&app, &format!("root=?1 AND project IS ?2 AND (state='opening' AND tx<>'' AND account=?3 OR (account=?3 OR payer=?4) AND {ALIVE}?5)"), params![root, q.project, a, payer, month_of(now())]);
+    for (state, code) in [("active", "E_SUBSCRIBED"), ("opening", "E_ON_ITS_WAY"), ("stopped", "E_STILL")] { if had.iter().any(|s| s.state == state) { return Err(err::coded(409, code)) } }
     let salt = format!("0x{}", hex_encode(&random::<32>()?));
     let id = name_of(&payer, &salt);
     let work = q.work.filter(|_| q.project.is_none()).filter(|w| works::author_of(&app, w).as_deref() == Some(&root));
@@ -162,7 +169,7 @@ pub async fn run(app: Arc<App>) {
     let mut n = 0u64;
     loop {
         for c in app.chains.iter().filter(|c| c.cfg.monthly.is_some()) { if let Err(e) = look(&app, c).await { tracing::warn!("monthly on {}: {e:#}", c.cfg.id) } }
-        if app.cfg.sample || n.is_multiple_of(6) { turn(&app) }
+        if app.cfg.sample || n.is_multiple_of(6) { turn(&app); lost(&app).await }
         n += 1;
         tokio::time::sleep(Duration::from_secs(if app.cfg.sample { 1 } else { 10 })).await;
     }
@@ -206,7 +213,7 @@ async fn take(app: &Arc<App>, c: &ChainCtx, at: &str, s: &Sub, x: &Seen) -> Resu
         0 => {
             let (first, end) = (word(1) as i64, word(2) as i64);
             // Another plan than was handed out is nobody's here: the page made it up, or the reader did.
-            if s.state != "opening" || addr(&x.topics[2]) != s.payer || addr(&x.topics[3]) != s.to || word(0).to_string() != s.amount || end - first + 1 != s.months { return Ok(()) }
+            if s.end != 0 || addr(&x.topics[2]) != s.payer || addr(&x.topics[3]) != s.to || word(0).to_string() != s.amount || end - first + 1 != s.months { return Ok(()) }
             let t = c.rpc.block_time(x.block).await?;
             let shut = s.project.as_deref().is_some_and(|p| projects::load(app, p).is_none_or(|p| !p.open || p.hidden.is_some())) || s.company.as_deref().is_some_and(|c| company::load(app, c).is_none_or(|c| c.state != "open"));
             app.db.run(|d| d.execute("UPDATE subs SET state=?, reason=?, began=?, end_month=?, last_month=?, paid_at=?, tx=? WHERE id=?", params![if shut { "stopped" } else { "active" }, shut.then_some("closed"), t, end, first - 1, t, x.tx, s.id]))?;
@@ -241,13 +248,27 @@ async fn take(app: &Arc<App>, c: &ChainCtx, at: &str, s: &Sub, x: &Seen) -> Resu
     told(app, s);
     Ok(())
 }
+/// What the chain says of a transaction: gone through, come to nothing, waiting, or unknown.
+async fn fate(c: &ChainCtx, tx: &str) -> Result<&'static str> {
+    let r = c.rpc.call("eth_getTransactionReceipt", json!([tx])).await?;
+    if !r.is_null() { return Ok(if r["status"].as_str() == Some("0x1") { "through" } else { "failed" }) }
+    Ok(if c.rpc.call("eth_getTransactionByHash", json!([tx])).await?.is_null() { "unknown" } else { "waiting" })
+}
+/// Said to be on its way an hour ago and still not there: given up, unless it is waiting. Should
+/// the chain show the plan after all, it is taken up then.
+async fn lost(app: &App) {
+    for s in get(app, "state='opening' AND tx<>'' AND began<?", [now() - 3600]) {
+        let Some(c) = app.chain(s.chain) else { continue };
+        if let Ok(f) = fate(c, &s.tx).await { if f != "waiting" { put(app, &s, "failed", None) } }
+    }
+}
 /// Ended on the chain. The reader hears of it when it was not they who did it.
 fn over(app: &App, s: &Sub, author: bool) {
     if author && s.reason.as_deref() != Some("reader") { say(app, s, "author") }
     put(app, s, "cancelled", author.then_some("author"));
 }
-/// What time alone brings: plans that have run out, a month nobody could pay, an address that is
-/// no longer the author's, and the author's own reminders.
+/// What time alone brings: plans that have run out, an address that is no longer the author's, and
+/// the author's own reminders. A month the wallet was short for is over with that month.
 fn turn(app: &App) {
     let m = month_of(now());
     let mut by: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
@@ -259,7 +280,7 @@ fn turn(app: &App) {
         for s in &l {
             if m > s.end { put(app, s, "ended", None); say(app, s, "ended") }
             else if to.as_ref() != Some(&s.to) { put(app, s, "stopped", Some("moved")); say(app, s, "moved") }
-            else if s.missed != 0 && s.missed < m && s.last < s.missed { put(app, s, "stopped", Some(s.reason.as_deref().unwrap_or("short"))); say(app, s, "stopped") }
+            else if s.missed != 0 && s.missed < m { let _ = app.db.run(|c| c.execute("UPDATE subs SET missed=0, reason=NULL WHERE id=?", [&s.id])); told(app, s) }
             else if s.last < m && s.missed != m && (s.project.is_some() || !enough) && due(s).is_some_and(|t| t <= now()) { open += 1 }
         }
         let step = if civil(now()).2 >= REMIND { 2 } else { 1 };
@@ -287,7 +308,7 @@ pub async fn owing_to(State(app): S, Maybe(me): Maybe, Path(a): Path<String>) ->
     let names = me.is_some_and(|m| company::is_member(&app, &c.address, &m));
     Ok(Json(json!({"to": c.ledger, "company": c.address, "enough": false, "verified": c.state == "open", "ends": start_of(month_of(now()) + 1), "chains": if c.state == "open" { owed(&app, l, Some(&c.ledger), false, names) } else { vec![] }})))
 }
-const OWED: &str = "(state='active' OR last_month=? AND state<>'opening' OR state='stopped' AND reason='closed') ORDER BY began";
+const OWED: &str = "(state='active' OR last_month=? AND state NOT IN ('opening','failed') OR state='stopped' AND reason='closed') ORDER BY began";
 fn owed(app: &App, l: Vec<Sub>, to: Option<&String>, enough: bool, names: bool) -> Vec<Value> {
     let m = month_of(now());
     let mut v: BTreeMap<u64, Value> = BTreeMap::new();
@@ -341,14 +362,23 @@ pub async fn reword(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): J
 // ---------- the reader's own list
 
 pub async fn mine(State(app): S, Me(a): Me) -> Api<Json<Value>> {
-    let v: Vec<Value> = get(&app, "account=? AND (state<>'opening' OR tx<>'' AND began>?) ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a, now() - 3600]).iter().map(|s| json!({"id": s.id, "words": s.words, "named": named(&app, s), "said": s.said == month_of(now()), "chain": s.chain, "root": s.root, "name": company::title(&app, &s.root).or_else(|| identity::kept(&app, &s.root).and_then(|x| x.0.name)), "company": s.company.as_deref().map(|c| company::brief(&app, c)), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
+    let v: Vec<Value> = get(&app, "account=? AND state<>'failed' AND (state<>'opening' OR tx<>'') ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a]).iter().map(|s| json!({"id": s.id, "words": s.words, "named": named(&app, s), "said": s.said == month_of(now()), "chain": s.chain, "root": s.root, "name": company::title(&app, &s.root).or_else(|| identity::kept(&app, &s.root).and_then(|x| x.0.name)), "company": s.company.as_deref().map(|c| company::brief(&app, c)), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "alive": alive(s), "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
     Ok(Json(json!({"subs": v})))
 }
 /// Ends it here at once: this site no longer offers it to the author. The plan itself ends on the
-/// chain, by the reader's own transaction.
+/// chain, by the reader's own transaction. One that is still on its way cannot be ended yet; one
+/// that came to nothing is put away.
 pub async fn stop(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<Value>> {
     let s = own(&app, &a, &id)?;
-    if ["active", "opening"].contains(&s.state.as_str()) { put(&app, &s, "stopped", Some("reader")) }
+    match s.state.as_str() {
+        "active" => put(&app, &s, "stopped", Some("reader")),
+        "opening" => {
+            let c = app.chain(s.chain).ok_or_else(|| err::form("chain"))?;
+            if !s.tx.is_empty() && fate(c, &s.tx).await.map_err(|e| err::unread(e.to_string()))? != "failed" { return Err(err::coded(409, "E_ON_ITS_WAY")) }
+            put(&app, &s, "failed", None)
+        }
+        _ => {}
+    }
     Ok(Json(json!({})))
 }
 
