@@ -6,27 +6,27 @@ import { cover, row } from './home.js';
 import { support, supportKey } from './pay.js';
 import { report } from './report.js';
 import { inProject } from './projects.js';
+import { marks, note } from './note.js';
 import * as rank from './rank.js';
 import { chainOf, txLink } from './wallet.js';
 
 export default async function (page, id) {
-  let w, timer, off = []; const top = el('div'), side = el('aside', { class: 'side' }), body = el('div', { class: 'mainc' }), over = el('div', { class: 'parts' }), talk = el('section', { class: 'talk', id: 'talk' });
+  let w, timer, off = [], markOff = [], noteKey, noteAt; const top = el('div'), side = el('aside', { class: 'side' }), body = el('div', { class: 'mainc' }), over = el('div', { class: 'parts' }), talk = el('section', { class: 'talk', id: 'talk' });
   put(page, el('div', { class: 'wrap two' }, body, side)); put(body, over, talk); put(over, bones(1));
   const draw = async () => { try { w = await api('/works/' + id); } catch (e) { return put(over, empty(why(e), e.status !== 404 && btn(S.retry, draw))); } paint(); };
   const paint = () => {
     if (w.hidden) { put(side); put(talk); return put(over, empty(w.hidden === 'unverified' ? S.work.lapsed : S.work.hidden(S.rule[w.hidden]))); } title(w.title);
-    /* 讨论那一块不跟着重画：有人正在里面写字 */ put(over, el('div', { class: 'headset' }, head(w), inProject(w.projects)), history(w, draw), chainOfGrants(w, draw), w.derived.length ? made(w) : null); put(side, author(w, draw), w.supporters.length ? el('div', { class: 'panel' }, el('h3', {}, S.work.supporters), names(w.supporters)) : null);
+    /* 讨论那一块不跟着重画：有人正在里面写字 */ markOff.forEach(f => f()); markOff = []; const nk = JSON.stringify([w.note, w.mine]); if (nk !== noteKey) { noteKey = nk; noteAt = note(w); } put(over, el('div', { class: 'headset' }, head(w, markOff), inProject(w.projects)), /* 没有改动就不重画：有人正读到一半 */ noteAt, history(w, draw), chainOfGrants(w, draw), w.derived.length ? made(w) : null); put(side, author(w, draw), w.supporters.length ? el('div', { class: 'panel' }, el('h3', {}, S.work.supporters), names(w.supporters)) : null);
     clearTimeout(timer); const n = w.grant?.next; if (n) timer = setTimeout(draw, Math.min(2 ** 31 - 1, Math.max(1000, n * 1000 - Date.now() + 1500)));
   };
   await draw(); if (w && !w.hidden) { rank.seen.add(w); off.push(comments(talk, w)); }
   let again; off.push(live.topic('work:' + id), live.on('work', d => { if (d.id === id) { clearTimeout(again); again = setTimeout(draw, 150); } }), live.on('again', draw), onMe(draw));
-  return () => { clearTimeout(timer); clearTimeout(again); off.forEach(f => f()); };
+  return () => { clearTimeout(timer); clearTimeout(again); markOff.forEach(f => f()); off.forEach(f => f()); };
 }
-const save = (w, draw) => el('button', { type: 'button', class: 'btn', 'aria-pressed': String(w.saved), onclick: () => needLogin(async () => { try { await api('/me/saves/' + w.id, { method: w.saved ? 'DELETE' : 'PUT' }); w.saved = !w.saved; toast(w.saved ? S.saved : S.unsaved); draw(); } catch (e) { toast(why(e)); } }) }, icon('save', 17), w.saved ? S.work.kept : S.save2);
-function head(w) {
+function head(w, off) {
   const open = { href: w.url, target: '_blank', rel: 'noopener noreferrer' };
   return el('section', { class: 'whead' }, w.thumb && el('a', { class: 'big', ...open, 'aria-label': S.work.open(pname(w.platform)) }, cover(w)), el('h1', {}, w.title), el('p', { class: 'sub' }, S.kind[w.kind] || '', ' · ', w.platform === 'web' ? w.handle || new URL(w.url).host : pname(w.platform), w.repost ? el('span', { class: 'tag' }, w.platform === 'github' ? S.work.fork : S.work.repost) : null, w.gone ? el('span', { class: 'tag bad' }, S.work.gone(day(w.gone))) : null),
-    el('div', { class: 'keys' }, el('a', { class: 'btn primary', ...open }, S.work.open(w.platform === 'web' ? S.work.origin : pname(w.platform)), icon('out', 16)), save(w, () => { const b = document.querySelector('.whead [aria-pressed]'); if (b) b.replaceWith(save(w, () => { })); }), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: e => menu(e.currentTarget, [{ text: S.share, icon: 'link', go: () => navigator.share ? navigator.share({ title: w.title, url: location.href }).catch(() => { }) : navigator.clipboard.writeText(location.href).then(() => toast(S.copied)) }, w.mine && { text: S.work.topics, icon: 'edit', go: () => topics(w) }, w.mine && { text: S.work.withdraw, icon: 'trash', danger: 1, go: async () => { if (await confirm({ title: S.work.withdraw, text: S.work.withdrawSay, yes: S.work.withdraw, danger: 1 })) try { await api('/works/' + w.id, { method: 'DELETE' }); go('/a/' + w.author.root); } catch (e) { toast(why(e)); } } }, !w.mine && { text: S.report, icon: 'flag', danger: 1, go: () => report('work', w.id) }]) }, icon('more'))),
+    el('div', { class: 'keys' }, el('a', { class: 'btn primary', ...open }, S.work.open(w.platform === 'web' ? S.work.origin : pname(w.platform)), icon('out', 16)), marks(w, off), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: e => menu(e.currentTarget, [{ text: S.share, icon: 'link', go: () => navigator.share ? navigator.share({ title: w.title, url: location.href }).catch(() => { }) : navigator.clipboard.writeText(location.href).then(() => toast(S.copied)) }, w.mine && { text: w.note ? S.note2.editIt : S.note2.write, icon: 'book', go: () => go(`/w/${w.id}/note`) }, w.mine && { text: S.work.topics, icon: 'edit', go: () => topics(w) }, w.mine && { text: S.work.withdraw, icon: 'trash', danger: 1, go: async () => { if (await confirm({ title: S.work.withdraw, text: S.work.withdrawSay, yes: S.work.withdraw, danger: 1 })) try { await api('/works/' + w.id, { method: 'DELETE' }); go('/a/' + w.author.root); } catch (e) { toast(why(e)); } } }, !w.mine && { text: S.report, icon: 'flag', danger: 1, go: () => report('work', w.id) }, !w.mine && w.note && { text: S.note2.report, icon: 'flag', danger: 1, go: () => report('note', w.id) }]) }, icon('more'))),
     w.topics.length ? el('div', { class: 'chips' }, w.topics.map(t => el('span', { class: 'chip still' }, t))) : null);
 }
 /* 作者一栏 */

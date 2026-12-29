@@ -162,22 +162,30 @@ pub fn decoded(body: &[u8]) -> Api<image::DynamicImage> {
     let mut l = image::Limits::default();
     l.max_image_width = Some(8000); l.max_image_height = Some(8000); l.max_alloc = Some(300 << 20);
     r.limits(l);
-    r.decode().map_err(|_| err::form("image"))
+    // A phone writes the picture as the sensor saw it and says beside it which way is up.
+    let mut d = r.into_decoder().map_err(|_| err::form("image"))?;
+    let up = image::ImageDecoder::orientation(&mut d).unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d).map_err(|_| err::form("image"))?;
+    img.apply_orientation(up);
+    Ok(img)
 }
 /// Decodes, shrinks and writes the picture anew, so nothing hidden in the file is kept.
 pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
-    let mut img = decoded(body)?.thumbnail(side, side).to_rgba8();
+    let img = decoded(body)?;
+    let mut img = if img.width().max(img.height()) > side { img.thumbnail(side, side) } else { img }.to_rgba8();
     // What is see-through turns white, not black.
     for p in img.pixels_mut() { let a = p[3] as u32; for i in 0..3 { p[i] = ((p[i] as u32 * a + 255 * (255 - a)) / 255) as u8 } p[3] = 255 }
     let img = image::DynamicImage::ImageRgba8(img).to_rgb8();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img).map_err(|_| err::form("image"))?;
     let sha = crypto::hex_encode(&crypto::sha256(&out));
-    app.db.run(|c| c.execute("INSERT OR IGNORE INTO images VALUES(?,?,?,?,?,?)", params![sha, out, img.width(), img.height(), by, now()]))?;
+    app.db.run(|c| c.execute("INSERT INTO images VALUES(?,?,?,?,?,?) ON CONFLICT(sha) DO UPDATE SET at=excluded.at", params![sha, out, img.width(), img.height(), by, now()]))?;
     Ok(sha)
 }
 pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
-    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha.split('.').next().unwrap_or("")], |r| r.get(0)).optional())?;
+    let sha = sha.split('.').next().unwrap_or("");
+    // A picture goes with the note that was taken down.
+    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?1 AND NOT EXISTS(SELECT 1 FROM notes n, json_each(n.pics) p WHERE n.hidden IS NOT NULL AND json_extract(p.value,'$.sha')=?1)", [sha], |r| r.get(0)).optional())?;
     let b = b.ok_or_else(|| err::missing("picture"))?;
     Ok(([(header::CONTENT_TYPE, if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }), (header::CACHE_CONTROL, "public, max-age=86400")], b).into_response())
 }
@@ -186,13 +194,15 @@ pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
 
 /// Tells an account something. Nothing reaches a person from somebody they have blocked, and a
 /// follow is told once however often it is taken back and given again.
-pub fn notice(app: &App, to: &str, kind: &str, data: Value) {
+pub fn notice(app: &App, to: &str, kind: &str, data: Value) { notice_of(app, to, kind, data, false) }
+/// `instead`: it stands in the place of one not read yet.
+pub fn notice_of(app: &App, to: &str, kind: &str, data: Value, instead: bool) {
     if let Some(f) = data["from"].as_str() {
         if blocked(app, to, f) { return }
         if kind == "follow" && app.db.run(|c| c.query_row("SELECT 1 FROM notices WHERE account=? AND kind='follow' AND json_extract(data,'$.from')=?", [to, f], |_| Ok(())).optional()).ok().flatten().is_some() { return }
     }
     let id = app.db.run(|c| { if c.query_row("SELECT 1 FROM accounts WHERE address=?", [to], |_| Ok(())).optional()?.is_none() { return Ok(None) } c.execute("INSERT INTO notices(account,kind,data,at) VALUES(?,?,?,?)", params![to, kind, data.to_string(), now()])?; Ok(Some(c.last_insert_rowid())) }).ok().flatten();
-    if let Some(id) = id { app.bus.me(to, "notice", json!({"id": id, "kind": kind})) }
+    if let Some(id) = id { app.bus.me(to, "notice", json!({"id": id, "kind": kind, "instead": instead})) }
 }
 #[derive(Deserialize)]
 pub struct Before { before: Option<i64> }
@@ -213,9 +223,10 @@ pub async fn lists(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     let col = |sql: &str| app.db.run(|c| { let mut s = c.prepare(sql)?; let r = s.query_map([&a], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>(); r });
     let (f, s) = (col("SELECT target FROM follows WHERE account=? ORDER BY at DESC")?, col("SELECT work FROM saves WHERE account=? ORDER BY at DESC")?);
     let p = col("SELECT DISTINCT root FROM supports WHERE account=? ORDER BY id DESC")?;
+    let l = col("SELECT work FROM likes WHERE account=? AND held=1 ORDER BY at DESC LIMIT 500")?;
     let who: Vec<String> = f.iter().filter(|t| !identity_follow(&app, t)).cloned().collect();
     let cards = cards(&app, &who);
-    Ok(Json(json!({"follows": f, "saves": s, "supports": p, "people": cards, "works": crate::works::cards(&app, &s)})))
+    Ok(Json(json!({"follows": f, "saves": s, "likes": l, "supports": p, "people": cards, "works": crate::works::cards(&app, &s)})))
 }
 /// Everything the account signed for, what it told authors alone included.
 pub async fn stands(State(app): S, Me(a): Me) -> Api<Json<Value>> { Ok(Json(json!({"supports": crate::backers::by_account(&app, &a, true)}))) }
@@ -231,11 +242,6 @@ pub async fn follow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json
     Ok(Json(json!({})))
 }
 pub async fn unfollow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM follows WHERE account=? AND target=?", params![a, t.to_lowercase()]))?; Ok(Json(json!({}))) }
-pub async fn keep(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
-    if crate::works::title(&app, &w).is_none() { return Err(err::missing("work")) }
-    app.db.run(|c| c.execute("INSERT OR IGNORE INTO saves VALUES(?,?,?)", params![a, w, now()]))?; Ok(Json(json!({})))
-}
-pub async fn unkeep(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM saves WHERE account=? AND work=?", params![a, w]))?; Ok(Json(json!({}))) }
 pub async fn block(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
     let w = address(&w)?;
     if w == a { return Err(err::form("self")) }

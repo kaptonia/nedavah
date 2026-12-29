@@ -4,7 +4,7 @@ import { go, title } from './main.js';
 import * as rank from './rank.js';
 let dir = null, at = 0;
 export async function directory(force) { if (dir && !force && Date.now() - at < 60000) return dir; const [w, a] = await Promise.all([api('/works'), api('/authors')]); at = Date.now(); return dir = { works: w.works, authors: a.authors }; }
-export const mine = async () => me.v ? api('/me/lists') : { follows: [], saves: [], supports: [] };
+export const mine = async () => me.v ? api('/me/lists') : { follows: [], saves: [], likes: [], supports: [] };
 
 /* 贴进来的、打进来的，都走这里 */
 export async function open(text) {
@@ -22,8 +22,8 @@ export function post() {
 }
 
 export const meta = w => el('span', { class: 'meta' }, el('span', { class: 'by' }, w.authorName || w.handle || S.someone, tick(w.root), wears(dir?.authors.find(a => a.root === w.root))), el('span', {}, pname(w.platform)), published(w) && el('time', {}, published(w).slice(0, 10)));
-export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'chat', track: 'bell', artwork: 'image', article: 'book', page: 'book' }[w.kind] || 'image'; const c = el('span', { class: 'cover p-' + w.platform, 'aria-hidden': 'true' }, icon(g, 28, 1.4)); if (w.thumb) { const i = el('img', { src: w.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); c.append(i); } return c; }
-export const row = (w, why, more) => el('article', { class: 'item' }, el('a', { class: 'hit', href: '/w/' + w.id }, cover(w), el('span', { class: 'txt' }, el('b', {}, w.title), meta(w), why && el('span', { class: 'why' }, why))), more);
+export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'chat', track: 'bell', artwork: 'image', article: 'book', page: 'book' }[w.kind] || 'image'; const c = el('span', { class: 'cover p-' + w.platform, 'aria-hidden': 'true' }, icon(g, 28, 1.4)); if (w.thumb || w.picture) { const i = el('img', { src: w.thumb || w.picture, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); c.append(i); } return c; }
+export const row = (w, why, more) => el('article', { class: 'item' }, el('a', { class: 'hit', href: '/w/' + w.id }, cover(w), el('span', { class: 'txt' }, el('b', {}, w.title), w.line && el('span', { class: 'line1' }, w.line), meta(w), why && el('span', { class: 'why' }, why))), more);
 export const authorRow = a => el('a', { class: 'person line', href: '/a/' + a.root }, avatar(a, 44), el('div', {}, el('b', {}, el('bdi', {}, a.name || a.root.slice(0, 10)), tick(true), wears(a)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · '))), icon('go', 18));
 
 let box, query = '';
@@ -33,7 +33,7 @@ async function draw() {
   let d, m; try { [d, m] = await Promise.all([directory(), mine()]); } catch (e) { return put(b, empty(why(e), btn(S.retry, draw))); } if (!b.isConnected) return;
   if (query) { const r = rank.search(query, d); return put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.found(query)), btn(S.home.clear, () => { query = ''; document.querySelector('.ask textarea').value = ''; draw(); }, 'ghost sm')), r.authors.length ? el('div', { class: 'list' }, r.authors.map(authorRow)) : null, r.works.length ? el('div', { class: 'list' }, r.works.map(w => row(w))) : null, !r.works.length && !r.authors.length && empty(S.home.nothing)); }
   const a = new Map(d.authors.map(x => [x.root, x])), l = rank.today({ ...d, mine: m }), name = r => a.get(r)?.name || S.someone, R = rank.rule.get();
-  const say = ([k, v]) => ({ said: () => S.home.why.said(v), kind: () => S.home.why.said(S.kind[v] || v), support: () => S.home.why.support(name(v)), follow: () => S.home.why.follow(name(v)), via: () => S.home.why.via(name(v)), seenTopic: () => S.home.why.seenTopic(v), topic: () => S.home.why.topic(v), read: () => S.home.why.read, turn: () => R.text || m.supports.length || m.follows.length ? S.home.why.turn : S.home.why.turn0, new: () => S.home.why.new })[k]();
+  const say = ([k, v]) => ({ said: () => S.home.why.said(v), kind: () => S.home.why.said(S.kind[v] || v), support: () => S.home.why.support(name(v)), follow: () => S.home.why.follow(name(v)), via: () => S.home.why.via(name(v)), seenTopic: () => S.home.why.seenTopic(v), topic: () => S.home.why.topic(v), likedTopic: () => S.home.why.likedTopic(v), read: () => S.home.why.read, turn: () => R.text || m.supports.length || m.follows.length ? S.home.why.turn : S.home.why.turn0, new: () => S.home.why.new })[k]();
   put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.today), btn([icon('tune', 17), R.text ? S.home.taste : S.home.tasteSet], taste, 'ghost sm')),
     l.length ? [el('div', { class: 'list' }, l.map(({ w, why }) => { const e = row(w, say(why), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: x => menu(x.currentTarget, [{ text: S.home.not, icon: 'x', go: () => { rank.nope.add(w.id); e.classList.add('gone'); setTimeout(() => e.remove(), 220); } }, { text: S.home.source, icon: 'out', go: () => window.open(w.url, '_blank', 'noopener,noreferrer') }]) }, icon('more'))); return e; })), el('p', { class: 'end' }, S.home.end)] : empty(S.home.start));
 }

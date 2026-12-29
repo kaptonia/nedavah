@@ -2,7 +2,7 @@
 
 Authors put up their own works; readers support them directly.
 
-Works stay where they were published. This site keeps links, identities, a way to pay an author straight from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the authors who want one.
+Works stay where they were published. This site keeps links, what authors write beside them, identities, a way to pay an author straight from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the authors who want one.
 
 A prototype. It runs on a test chain; nothing is deployed, and the monthly contract has not been audited.
 
@@ -24,6 +24,7 @@ Ctrl-C stops it all; `node tools/world.mjs` goes on from there.
 cargo test
 node tools/words.mjs               # both languages have every word, every error has one
 (cd contracts && forge test --offline)   # monthly support, the contract
+node tools/md-check.mjs            # what the notes' Markdown turns into
 node tools/attacks.mjs             # attacks that once worked, replayed
 node tools/months.mjs              # subscriptions through several months; moves the sample's clock
 node tools/flows.mjs               # real clicks through every road; the sample must be running
@@ -37,6 +38,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 |---|---|
 | `src/identity.rs`, `bindings.rs` | an author's identity from the chain, and the marker on each platform |
 | `src/resolve.rs`, `fetch.rs` | reading works and profiles from public pages |
+| `src/notes.rs`, `web/js/md.js` | what an author writes beside a work, likes and saves |
 | `src/support.rs` | where to pay, read anew each time it is asked, and names on payments |
 | `src/projects.rs`, `web/js/projects.js` | projects: some of an author's works under one purpose, and which payments were for it |
 | `src/backers.rs`, `web/js/backers.js` | who stands behind an author or a project, and behind whom an account stands |

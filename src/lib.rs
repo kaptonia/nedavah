@@ -14,6 +14,7 @@ pub mod identity;
 pub mod live;
 pub mod moderation;
 pub mod monthly;
+pub mod notes;
 pub mod projects;
 pub mod resolve;
 pub mod shop;

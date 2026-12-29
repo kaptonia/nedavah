@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, badges, chat, comments, grants, moderation, monthly, projects, shop, support, works, App};
+use crate::{accounts, badges, chat, comments, grants, moderation, monthly, notes, projects, shop, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -126,7 +126,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/me/notices", get(accounts::notices).post(accounts::notices_read))
         .route("/me/lists", get(accounts::lists)).route("/me/supports", get(accounts::stands))
         .route("/me/follows/{target}", put(accounts::follow).delete(accounts::unfollow))
-        .route("/me/saves/{work}", put(accounts::keep).delete(accounts::unkeep))
+        .route("/me/saves/{work}", put(notes::keep).delete(notes::unkeep)).route("/me/likes/{work}", put(notes::like).delete(notes::unlike))
         .route("/me/blocks/{who}", put(accounts::block).delete(accounts::unblock))
         .route("/me/blocks", get(accounts::blocks))
         .route("/me/identity", post(accounts::identity))
@@ -136,6 +136,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/open", post(works::open)).route("/me/account", post(works::whose))
         .route("/works", get(works::directory).post(works::post))
         .route("/works/{id}", get(works::show).put(works::edit).delete(works::withdraw))
+        .route("/works/{id}/note", put(notes::write)).route("/works/pictures", post(notes::picture).layer(DefaultBodyLimit::max(16 << 20)))
         .route("/works/{id}/links", post(works::link).delete(works::unlink))
         .route("/works/{id}/comments", get(comments::list).post(comments::add))
         .route("/comments/{id}", delete(comments::remove))
@@ -261,6 +262,7 @@ async fn live(State(app): S, Maybe(me): Maybe, axum::Extension(Visitor(who)): ax
 pub async fn sweep(app: Arc<App>) {
     loop {
         let _ = app.db.run(|c| { c.execute("DELETE FROM nonces WHERE expires_at<?", [now()])?; c.execute("DELETE FROM sessions WHERE expires_at<?", [now()])?; c.execute("DELETE FROM old_handles WHERE until<?", [now()])?; c.execute("DELETE FROM notices WHERE at<?", [now() - 90 * 86400]) });
+        crate::notes::sweep(&app);
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }

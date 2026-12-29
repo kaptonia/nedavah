@@ -1,4 +1,4 @@
-/* 今天为你挑的一批。全在这台设备上算：输入是站点公开的目录、你自己说的兴趣、你支持收藏关注的人、
+/* 今天为你挑的一批。全在这台设备上算：输入是站点公开的目录、你自己说的兴趣、你支持关注的人、你收藏点赞的作品、
    你打开过什么。不看金额、人数、停留时长，也没有付费的位置。这份代码就是站上运行的那一份。 */
 import { store, nowS } from './util.js';
 const DAY = 86400;
@@ -17,25 +17,25 @@ export function parse(text) {
 const bits = w => { const o = new Set(); if (/[\u3400-\u9fff]/.test(w)) for (let i = 0; i + 2 <= w.length; i++) o.add(w.slice(i, i + 2)); return o; };
 /* 一个词与一件作品合不合：整词算 1，中日韩词按相邻两字有六成在内算一半 */
 export function fits(word, hay) { if (hay.includes(word)) return 1; const b = bits(word); if (word.length < 3 || !b.size) return 0; let n = 0; for (const x of b) if (hay.includes(x)) n++; return n / b.size >= .6 ? .5 : 0; }
-const text = w => [w.title, (w.topics || []).join(' '), w.authorName || '', w.handle || ''].join(' ').toLowerCase();
+const text = w => [w.title, w.line || '', (w.topics || []).join(' '), w.authorName || '', w.handle || ''].join(' ').toLowerCase();
 export const rule = { get: () => store.get('rule', { text: '', yes: [], no: [], kinds: [] }), set: r => store.set('rule', r) };
 export const seen = { all: () => store.get('seen', []), add(w) { const s = seen.all().filter(x => x[0] !== w.id); s.unshift([w.id, Math.floor(nowS()), w.root || w.platform + ':' + w.handle, (w.topics || []).slice(0, 4)]); store.set('seen', s.slice(0, 200)); }, clear: () => store.del('seen') };
 export const nope = { all: () => store.get('nope', []), add(id) { store.set('nope', [id, ...nope.all()].slice(0, 500)); } };
 const by = w => w.root || w.platform + ':' + (w.handle || w.id);
 
-/* works、authors 是公开目录；mine 是 {follows, saves, supports} */
+/* works、authors 是公开目录；mine 是 {follows, saves, likes, supports} */
 export function today({ works, authors, mine = {}, now = nowS(), size = 20, r = rule.get(), hist = seen.all(), no = nope.all(), who = store.get('dice') || (() => { const d = Math.random().toString(36).slice(2); store.set('dice', d); return d; })() }) {
-  const date = new Date(now * 1000).toISOString().slice(0, 10), au = new Map(authors.map(a => [a.root, a])), sup = new Set(mine.supports || []), fol = new Set(mine.follows || []), saved = new Set(mine.saves || []), hid = new Set(no), opened = new Map(hist.map(h => [h[0], h[1]]));
+  const date = new Date(now * 1000).toISOString().slice(0, 10), au = new Map(authors.map(a => [a.root, a])), sup = new Set(mine.supports || []), fol = new Set(mine.follows || []), saved = new Set(mine.saves || []), liked = new Set(mine.likes || []), hid = new Set(no), opened = new Map(hist.map(h => [h[0], h[1]]));
   /* 我支持的人又公开支持了谁 */
   const via = new Map(); for (const s of [...sup, ...fol]) for (const b of au.get(s)?.backs || []) if (!sup.has(b) && !fol.has(b) && !via.has(b)) via.set(b, s);
-  /* 主题的分从哪来记在一起：收藏来的与看过来的，理由说得不一样 */
-  const taste = new Map(), kept = new Set(), likes = new Map(); for (const w of works) if (saved.has(w.id)) for (const t of w.topics || []) { taste.set(t, (taste.get(t) || 0) + 1); kept.add(t); } for (const [, at, a, ts] of hist) { const f = .5 ** ((now - at) / (14 * DAY)); likes.set(a, (likes.get(a) || 0) + f); for (const t of ts || []) taste.set(t, (taste.get(t) || 0) + .3 * f); }
+  /* 主题的分从哪来记在一起：收藏来的与看过来的，理由说得不一样。看的是你自己点过的赞，一件作品有多少人赞不看 */
+  const taste = new Map(), kept = new Set(), fond = new Set(), likes = new Map(); for (const w of works) if (liked.has(w.id) && !saved.has(w.id)) for (const t of w.topics || []) { taste.set(t, (taste.get(t) || 0) + .6); fond.add(t); } for (const w of works) if (saved.has(w.id)) for (const t of w.topics || []) { taste.set(t, (taste.get(t) || 0) + 1); kept.add(t); } for (const [, at, a, ts] of hist) { const f = .5 ** ((now - at) / (14 * DAY)); likes.set(a, (likes.get(a) || 0) + f); for (const t of ts || []) taste.set(t, (taste.get(t) || 0) + .3 * f); }
   const out = [];
   for (const w of works) {
     if (hid.has(w.id)) continue; const hay = text(w), a = by(w); if (r.no.some(x => fits(x, hay))) continue; let s = 0, why = null; const add = (n, k) => { if (n > 0) { s += n; if (!why || n > why[0]) why = [n, ...k]; } };
     let best = 0, hit; for (const x of r.yes) { const f = fits(x, hay); if (f > best) { best = f; hit = x; } } add(best * 3, ['said', hit]); if (r.kinds.includes(w.kind)) { if (r.yes.length) s += .8; else add(1.2, ['kind', w.kind]); }
     if (w.root) { if (sup.has(w.root)) add(2, ['support', w.root]); else if (fol.has(w.root)) add(1.8, ['follow', w.root]); else if (via.has(w.root)) add(1.6, ['via', via.get(w.root)]); }
-    let t = 0, tt; for (const x of w.topics || []) if ((taste.get(x) || 0) > t) { t = taste.get(x); tt = x; } add(Math.min(t, 2) * .5, [kept.has(tt) ? 'topic' : 'seenTopic', tt]); add(Math.min(likes.get(a) || 0, 2) * .3, ['read', a]);
+    let t = 0, tt; for (const x of w.topics || []) if ((taste.get(x) || 0) > t) { t = taste.get(x); tt = x; } add(Math.min(t, 2) * .5, [kept.has(tt) ? 'topic' : fond.has(tt) ? 'likedTopic' : 'seenTopic', tt]); add(Math.min(likes.get(a) || 0, 2) * .3, ['read', a]);
     if (!s) continue; if (opened.has(w.id)) s *= .25; s += .5 * .5 ** (Math.max(0, now - (w.published || w.added)) / (30 * DAY)); s *= .8 + .4 * hash(w.id + date + who); out.push({ w, s, why });
   }
   out.sort((x, y) => y.s - x.s || (x.w.id < y.w.id ? -1 : 1));

@@ -7,7 +7,7 @@ if (conf.sample) await import('./sample.js');
 /* 同一份文件里的另一页 */
 const part = async (f, k) => ({ default: (await import(f))[k] });
 const routes = [
-  [/^\/$/, () => import('./home.js')], [/^\/w\/([0-9a-f]{16})$/, () => import('./work.js')], [/^\/a\/(0x[0-9a-f]{40})(?:\/(works|projects|supporters|shop|rooms))?$/, () => import('./author.js')], [/^\/a\/(0x[0-9a-f]{40})\/support$/, () => import('./pay.js')], [/^\/a\/(0x[0-9a-f]{40})\/subscribe$/, () => import('./sub.js')], [/^\/a\/(0x[0-9a-f]{40})\/shop\/([\w.-]+)$/, () => import('./item.js')],
+  [/^\/$/, () => import('./home.js')], [/^\/w\/([0-9a-f]{16})$/, () => import('./work.js')], [/^\/w\/([0-9a-f]{16})\/note$/, () => part('./note.js', 'form')], [/^\/a\/(0x[0-9a-f]{40})(?:\/(works|projects|supporters|shop|rooms))?$/, () => import('./author.js')], [/^\/a\/(0x[0-9a-f]{40})\/support$/, () => import('./pay.js')], [/^\/a\/(0x[0-9a-f]{40})\/subscribe$/, () => import('./sub.js')], [/^\/a\/(0x[0-9a-f]{40})\/shop\/([\w.-]+)$/, () => import('./item.js')],
   [/^\/p\/([0-9a-f]{16})$/, () => import('./projects.js')], [/^\/p\/new$/, () => part('./projects.js', 'form')], [/^\/p\/([0-9a-f]{16})\/edit$/, () => part('./projects.js', 'form')], [/^\/p\/([0-9a-f]{16})\/support$/, () => part('./pay.js', 'forProject')], [/^\/p\/([0-9a-f]{16})\/subscribe$/, () => part('./sub.js', 'forProject')], [/^\/badges$/, () => import('./badges.js')], [/^\/badges\/new$/, () => part('./badges.js', 'form')], [/^\/badges\/([0-9a-f]{16})\/edit$/, () => part('./badges.js', 'form')], [/^\/badges\/([0-9a-f]{16})$/, () => part('./badges.js', 'giving')],
   [/^\/@([A-Za-z0-9_]{3,42})$/, () => import('./person.js')], [/^\/messages(?:\/([0-9a-f]{20}))?$/, () => import('./chat.js')], [/^\/join\/([0-9a-f]{20})$/, () => import('./join.js')], [/^\/notices$/, () => import('./notices.js')], [/^\/me(?:\/(\w+))?$/, () => import('./me.js')],
   [/^\/become$/, () => import('./become.js')], [/^\/sell(?:\/(\w+))?$/, () => import('./sell.js')], [/^\/orders(?:\/(\d+)\/(0x[0-9a-f]{40}))?$/, () => import('./orders.js')], [/^\/about$/, () => import('./about.js')], [/^\/house$/, () => import('./house.js')], [/^\/stage$/, () => import('./stage.js')]
@@ -40,5 +40,5 @@ export const title = t => { document.title = t ? t + ' · nedavah' : 'nedavah'; 
 /* 角标：未读消息与通知 */
 export const badge = { set(k, n) { if (counts[k] !== n) { counts[k] = n; chrome(); } } };
 onMe(() => { counts.notices = me.v?.unread || 0; if (!me.v) counts.chat = 0; chrome(); if (me.v) import('./talks.js').then(m => m.wake()); else import('./talks.js').then(m => m.reset()); });
-live.on('notice', d => { badge.set('notices', counts.notices + 1); }); live.on('notices-read', () => badge.set('notices', 0));
+live.on('notice', d => { if (!d.instead) badge.set('notices', counts.notices + 1); }); live.on('notices-read', () => badge.set('notices', 0));
 await load(); show();

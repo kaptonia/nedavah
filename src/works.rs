@@ -130,7 +130,7 @@ pub async fn reread(app: &Arc<App>, id: &str) -> Result<(), Miss> {
 pub fn is_author(app: &App, me: &str, id: &str) -> bool { author_of(app, id).is_some_and(|r| identity::root_of(app, me).as_deref() == Some(&r)) }
 fn brief(app: &App, r: &Row) -> Value {
     let mut v = r.v.clone();
-    if let Some(b) = r.author(app) { v["root"] = json!(b.root); v["authorName"] = json!(identity::kept(app, &b.root).and_then(|a| a.0.name).or(b.display)); }
+    if let Some(b) = r.author(app) { v["root"] = json!(b.root); v["authorName"] = json!(identity::kept(app, &b.root).and_then(|a| a.0.name).or(b.display)); if let Some((l, p)) = crate::notes::glance(app, r.v["id"].as_str().unwrap_or(""), &b.root) { if !l.is_empty() { v["line"] = json!(l) } if v["thumb"].is_null() { v["picture"] = json!(p) } } }
     v
 }
 pub fn cards(app: &App, ids: &[String]) -> HashMap<String, Value> { ids.iter().filter_map(|i| load(app, i).filter(|r| here(app, r)).map(|r| (i.clone(), brief(app, &r)))).collect() }
@@ -150,6 +150,11 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
     let own = me.as_deref().is_some_and(|m| is_author(&app, m, &id));
     v["mine"] = json!(own);
     v["saved"] = json!(me.as_ref().is_some_and(|m| app.db.run(|c| c.query_row("SELECT 1 FROM saves WHERE account=? AND work=?", [m, &id], |_| Ok(())).optional()).ok().flatten().is_some()));
+    v["liked"] = json!(me.as_ref().is_some_and(|m| crate::notes::liked(&app, m, &id)));
+    let (likes, saves) = crate::notes::counts(&app, &id);
+    v["likes"] = json!(likes);
+    v["saves"] = json!(saves);
+    v["note"] = crate::notes::of(&app, &id, &b.root, own);
     v["record"] = crate::grants::record_json(&app, &id);
     v["grant"] = crate::grants::grant_json(&app, &id);
     let linked = |sql: &str| -> Vec<(String, String, bool, i64)> { app.db.run(|c| { let mut s = c.prepare(sql)?; let r = s.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect(); r }).unwrap_or_default() };
@@ -327,7 +332,7 @@ pub async fn recheck(app: Arc<App>) {
 /// Title and line for a link preview.
 pub fn preview(app: &App, path: &str) -> (String, String) {
     let site = ("nedavah".to_string(), "所有内容都免费看。你喜欢谁，就付给谁。".to_string());
-    if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), b["authorName"].as_str().unwrap_or(&site.1).to_string()) }
+    if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), [b["authorName"].as_str(), b["line"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ")) }
     if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) { return (format!("{} · nedavah", p.title), identity::kept(app, &p.root).and_then(|a| a.0.name).unwrap_or(site.1)) }
     if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return (format!("{n} · nedavah"), site.1) } }
     if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return (format!("{} (@{h}) · nedavah", c["name"].as_str().unwrap_or("")), site.1) } }

@@ -64,6 +64,18 @@ export async function build({ scene, save, site, L, ahead }) {
     await U.ahe.api(`/works/${w('129904411')}/links`, { method: 'POST', body: { kind: 'same', other: 'https://www.bilibili.com/video/BV1Ah4y1p7Qd/' } });
   });
   await step('讨论与关注', async () => { const id = w('Lx1937rainB'), c = await U.shu.say(id, '请问第十二分钟那张合影，是在县城的哪个位置拍的？'); await U.linxia.say(id, '在东门外的渡口，桥是后来才修的。', c.id); await U.yan.say(id, '@linxia 我爷爷也留着同一年的日记，要不要看看？'); await U.qiao.say(w('129904411'), '叶子的颜色真好看。'); for (const [a, b] of [['qiao', 'linxia'], ['qiao', 'ahe'], ['shu', 'linxia'], ['yan', 'ahe'], ['zhou', 'ahe'], ['linxia', 'ahe']]) await U[a].api('/me/follows/' + Z[b].root, { method: 'PUT' }); await U.linxia.api('/me/follows/' + U.yan.address, { method: 'PUT' }); });
+  await step('作品说明', async () => {
+    const pic = (k, f) => readFileSync(new URL('./world/samples/' + f, import.meta.url)), up = async (k, f) => (await U[k].api('/works/pictures', { method: 'POST', raw: true, body: pic(k, f) })).id, put = (k, id, body) => U[k].api(`/works/${w(id)}/note`, { method: 'PUT', body: { body } });
+    const [ship, harbor, letter] = await Promise.all(['note-ship.jpg', 'note-harbor.jpg', 'note-letter.jpg'].map(f => up('linxia', f))), [wall, vine] = await Promise.all(['wallpaper.jpg', 'img-1.jpg'].map(f => up('ahe', f)));
+    await put('linxia', 'Lx1919shipA', `这一集从一张**船票**讲起 🚢。票是一位观众寄来的，背面写着一行小字：「到了就写信。」\n\n## 船票从哪里来\n\n寄票的人说，这是祖父留下的唯一一件东西。家里只知道他一九一九年去了法国，在工厂做工，后来断了音讯。\n\n![船票上印的港口，今天还在](pic:${harbor})\n\n我照着票面上的船名，去查了当年的航运记录，对上了三件事：\n\n1. 船期与票面相符\n2. 同船的名单里有他的名字\n3. 登岸的港口是马赛\n\n## 没有查到的\n\n> 到了就写信。\n\n信有没有写，寄到了没有，都没有查到。片子的结尾我照实说了。\n\n![名单的抄本，请勿当作原件引用](pic:${letter})\n\n## 资料\n\n- 船名与船期来自公开的航运档案\n- 名单由留法勤工俭学的研究者整理\n- 片中的海面是后来补拍的\n\n![补拍的那片海](pic:${ship})\n\n如果你家里也有这样一张票，欢迎写信给我。`);
+    await put('ahe', '129904411', `画这幅的时候是八月，墙是老厂区的 🌿。\n\n![局部：叶子先铺两层底色，再提亮](pic:${vine})\n\n**用色**\n\n| 位置 | 颜色 |\n|---|---|\n| 花 | 朱红加一点橙 |\n| 叶 | 灰绿，靠墙的偏蓝 |\n| 墙 | 三种灰 |\n\n另画了一版竖幅，可以当壁纸 ✨\n\n![竖幅](pic:${wall})`);
+    await put('cat', 'kernelcat/tidepool', 'Every write makes a new version, and old versions stay readable until you drop them.\n\n```\nlet db = Tide::open("notes.tide")?;\nlet yesterday = db.at(version)?;\n```\n\nIt is small on purpose: *one file, no server, no background thread*. Notes on the format are in `FORMAT.md`.');
+    await put('nanzhi', '/2026/letters-home', '十二封信，写给已经不在的外婆。每封对应一个月份，可以从任何一封读起。');
+  });
+  await step('点赞与收藏', async () => {
+    const like = (id, ...l) => l.map(k => U[k].api('/me/likes/' + w(id), { method: 'PUT' })), keep = (id, ...l) => l.map(k => U[k].api('/me/saves/' + w(id), { method: 'PUT' }));
+    await Promise.all([like('Lx1919shipA', 'qiao', 'shu', 'yan', 'lu', 'mei', 'song', 'ahe'), like('Lx1937rainB', 'qiao', 'lu', 'song'), like('129904411', 'yan', 'zhou', 'xiaoman', 'mei'), like('BV1Zm4y1k9Rt', 'ahe', 'yan'), like('kernelcat/tidepool', 'qiao', 'nanzhi'), like('/2026/letters-home', 'shu', 'linxia'), keep('Lx1919shipA', 'shu', 'lu'), keep('129904411', 'yan', 'mei'), keep('kernelcat/tidepool', 'qiao')].flat());
+  });
   await step('私信与群', async () => {
     const t = await U.yan.talk('dm', [U.linxia.address], { with: U.linxia.address }); await U.yan.write(t, { t: 'text', text: '你好，日记我拍了几页，字有点潦草。' }); await U.linxia.write(t, { t: 'text', text: '太好了！先看一九三七年秋天那几页，可以吗？' }); await U.yan.write(t, { t: 'text', text: '可以，今晚拍给你。' });
     const q = await U.qiao.talk('dm', [U.linxia.address], { with: U.linxia.address }); await U.qiao.write(q, { t: 'text', text: '您好！想问下一集什么时候出？' });

@@ -25,6 +25,7 @@ pub async fn report(State(app): S, Me(a): Me, Json(q): Json<Report>) -> Api<Json
     if !RULES.contains(&q.rule.as_str()) { return Err(err::form("rule")) }
     let proof = match q.kind.as_str() {
         "work" => { let t = works::title(&app, &q.target).ok_or_else(|| err::missing("work"))?; json!({"title": t}) }
+        "note" => crate::notes::standing(&app, &q.target).ok_or_else(|| err::missing("note"))?,
         "comment" => { let r: Option<(String, String, String)> = app.db.run(|c| c.query_row("SELECT work,account,body FROM comments WHERE id=? AND gone IS NULL", [&q.target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())?; let (w, f, b) = r.ok_or_else(|| err::missing("comment"))?; json!({"work": w, "from": f, "body": b}) }
         "item" => { let (t, r) = crate::shop::named(&app, &q.target).ok_or_else(|| err::missing("item"))?; json!({"title": t, "root": r}) }
         "project" => { let p = crate::projects::load(&app, &q.target).filter(|p| p.hidden.is_none()).ok_or_else(|| err::missing("project"))?; json!({"title": p.title, "root": p.root}) }
@@ -69,6 +70,7 @@ fn is_down(app: &crate::App, kind: &str, t: &str) -> Option<bool> {
     let one = |sql: &str, p: &[&str]| app.db.run(|c| c.query_row(sql, rusqlite::params_from_iter(p), |r| r.get::<_, bool>(0)).optional()).ok().flatten();
     match kind {
         "work" => one("SELECT hidden IS NOT NULL FROM works WHERE id=?", &[t]),
+        "note" => one("SELECT hidden IS NOT NULL FROM notes WHERE work=?", &[t]),
         "comment" => one("SELECT gone IS NOT NULL FROM comments WHERE id=? AND coalesce(gone,'')<>'self'", &[t]),
         "project" => one("SELECT hidden IS NOT NULL FROM projects WHERE id=? AND coalesce(hidden,'')<>'author'", &[t]),
         "badge" => one("SELECT hidden IS NOT NULL FROM badges WHERE id=?", &[t]),
@@ -89,6 +91,7 @@ pub async fn act(State(app): S, Me(a): Me, Path(id): Path<i64>, Json(q): Json<Ac
     let hide = (q.act == "down").then_some(rule.as_str());
     match (q.act.as_str(), kind.as_str()) {
         ("down" | "up", "work") => { app.db.run(|c| c.execute("UPDATE works SET hidden=? WHERE id=?", params![hide, target]))?; app.bus.say(format!("work:{target}"), "work", json!({"id": target})) }
+        ("down" | "up", "note") => { app.db.run(|c| c.execute("UPDATE notes SET hidden=? WHERE work=?", params![hide, target]))?; app.bus.say(format!("work:{target}"), "work", json!({"id": target})) }
         ("down" | "up", "comment") => { let w: Option<String> = app.db.run(|c| c.query_row("UPDATE comments SET gone=? WHERE id=? AND coalesce(gone,'')<>'self' RETURNING work", params![hide, target], |r| r.get(0)).optional())?; if let Some(w) = w { app.bus.say(format!("work:{w}"), "comment", json!({"work": w})) } }
         ("down" | "up", "item") => { app.db.run(|c| if hide.is_some() { c.execute("INSERT OR REPLACE INTO items_hidden VALUES(?,?)", [&target, &rule]) } else { c.execute("DELETE FROM items_hidden WHERE id=?", [&target]) })?; if let Some((_, r)) = crate::shop::named(&app, &target) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r})) } }
         ("down" | "up", "project" | "badge") => { let sql = if kind == "badge" { "UPDATE badges SET hidden=? WHERE id=? RETURNING root" } else { "UPDATE projects SET hidden=? WHERE id=? AND coalesce(hidden,'')<>'author' RETURNING root" }; let r: Option<String> = app.db.run(|c| c.query_row(sql, params![hide, target], |r| r.get(0)).optional())?; if let Some(r) = r { app.bus.say(format!("author:{r}"), "author", json!({"root": r})) } }
