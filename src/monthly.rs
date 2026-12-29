@@ -154,7 +154,7 @@ pub async fn sent(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Jso
 // ---------- reading the chain
 
 struct Seen { kind: usize, id: String, topics: Vec<String>, data: String, tx: String, log: i64, block: u64 }
-const SIGNS: [&str; 4] = ["Opened(bytes32,address,address,uint96,uint24,uint24)", "Charged(bytes32,uint24)", "Missed(bytes32,uint24)", "Cancelled(bytes32,address)"];
+const SIGNS: [&str; 5] = ["Opened(bytes32,address,address,uint96,uint24,uint24)", "Charged(bytes32,uint24)", "Missed(bytes32,uint24)", "Cancelled(bytes32,address)", "AllCancelled(address,address)"];
 
 pub async fn run(app: Arc<App>) {
     let mut n = 0u64;
@@ -182,7 +182,16 @@ async fn look(app: &Arc<App>, c: &ChainCtx) -> Result<()> {
             Some(Seen { kind: signs.iter().position(|s| Some(s) == t.first())?, id: t.get(1)?.clone(), topics: t, data: x["data"].as_str()?.trim_start_matches("0x").to_lowercase(), tx: x["transactionHash"].as_str()?.to_lowercase(), log: num(x["logIndex"].as_str()?) as i64, block: num(x["blockNumber"].as_str()?) as u64 })
         }).collect();
         l.sort_by_key(|x| (x.block, x.log));
-        for x in &l { let Some(s) = get(app, "id=? AND chain=?", params![x.id, c.cfg.id as i64]).into_iter().next() else { continue }; take(app, c, at, &s, x).await? }
+        for x in &l {
+            // All plans of one payee at once: the event names the payee and no plan.
+            if x.kind == 4 {
+                let to = format!("0x{}", x.id.get(26..).unwrap_or(""));
+                for s in get(app, "chain=? AND to_address=? AND state IN ('active','stopped')", params![c.cfg.id as i64, to]) { over(app, &s, true) }
+                continue
+            }
+            let Some(s) = get(app, "id=? AND chain=?", params![x.id, c.cfg.id as i64]).into_iter().next() else { continue };
+            take(app, c, at, &s, x).await?
+        }
         mark(b)?;
         a = b + 1;
     }
@@ -224,13 +233,16 @@ async fn take(app: &Arc<App>, c: &ChainCtx, at: &str, s: &Sub, x: &Seen) -> Resu
         }
         _ => {
             if ["cancelled", "ended"].contains(&s.state.as_str()) { return Ok(()) }
-            let by = addr(&format!("0x{}", x.data));
-            if by == s.to && s.reason.as_deref() != Some("reader") { say(app, s, "author") }
-            put(app, s, "cancelled", (by == s.to).then_some("author"));
+            over(app, s, addr(&format!("0x{}", x.data)) != s.payer);
         }
     }
     told(app, s);
     Ok(())
+}
+/// Ended on the chain. The reader hears of it when it was not they who did it.
+fn over(app: &App, s: &Sub, author: bool) {
+    if author && s.reason.as_deref() != Some("reader") { say(app, s, "author") }
+    put(app, s, "cancelled", author.then_some("author"));
 }
 /// What time alone brings: plans that have run out, a month nobody could pay, an address that is
 /// no longer the author's, and the author's own reminders.

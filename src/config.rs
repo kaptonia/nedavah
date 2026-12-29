@@ -82,6 +82,8 @@ impl Config {
         if c.secret_bytes().is_none() { bail!("secret: 64 hex digits"); }
         if !c.sample && (c.stand_in.is_some() || c.control.is_some() || c.ahead != 0) { bail!("stand_in, control and ahead are for a sample only"); }
         if c.chains.is_empty() { bail!("chains: at least one"); }
+        // Payments, identities, companies and shops are read on Ethereum mainnet and nowhere else for now.
+        if !c.sample && c.chains.iter().any(|x| x.id != 1) { bail!("chains: Ethereum mainnet (1) only"); }
         for ch in &mut c.chains {
             for a in [&mut ch.usdc, &mut ch.registry, &mut ch.revocation, &mut ch.book] { *a = a.to_lowercase(); }
             ch.monthly = ch.monthly.take().map(|m| m.to_lowercase());

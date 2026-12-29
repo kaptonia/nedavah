@@ -1,0 +1,36 @@
+# nedavah on Ethereum mainnet, the one chain it reads for now: payments, subscriptions, Zikaron
+# identities, Chelek companies and Eravon shops alike. src/config.rs explains every field.
+listen = "127.0.0.1:8800"
+origin = "https://example.org"
+data = "data"
+web = "web"
+secret = ""   # 64 hex digits: openssl rand -hex 32
+admins = []
+# client_ip_header = "cf-connecting-ip"
+
+[guild]
+address = "0x"
+name = "圣山契约行会"
+name_en = "The Akhuzan Covenant Guild"
+site = "https://akhuzan.xyz"
+premium_bps = 250
+fee_bps = 500
+
+[[chains]]
+id = 1
+name = "以太坊主网"
+name_en = "Ethereum"
+rpc = ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"]
+logs = ["https://logs.galeed.xyz/mainnet"]
+browser_rpc = ["https://ethereum-rpc.publicnode.com"]
+explorer = "https://etherscan.io"
+usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+confirmations = 5
+poll_ms = 12000
+registry = "0x36Ea8A857a5FE813429d4D9947000C644A88809A"
+registry_from = 26087229
+revocation = "0x0Af771f809358FcC2afd13Bdff98fb7cd6c9Fe42"
+book = "0x3db7c505dd25361f1a66f6c5bd96b48df27f668c"
+book_from = 26387027
+# monthly = "0x"      # contracts/src/Monthly.sol, once it is audited and deployed
+# shop_from = 0       # the block Eravon's contracts stand from

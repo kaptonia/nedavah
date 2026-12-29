@@ -50,7 +50,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
-A real deployment needs a `config.toml` with its chains and their nodes, a secret, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+For now it reads Ethereum mainnet and no other chain. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
 
 ## License
 

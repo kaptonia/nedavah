@@ -39,7 +39,7 @@ const room = createServer(async (q, r) => {
     const x = seg[0]?.includes('.') && platform(seg[0], '/' + u.pathname.split('/').slice(2).join('/'), u.searchParams); if (!x) { r.writeHead(404, { 'x-not-mine': '1' }); return r.end(); } r.writeHead(x[0], { 'content-type': x[1] }); r.end(x[2]);
   } catch (e) { console.error(e); r.writeHead(500); r.end(); }
 });
-const kids = []; let going = false; async function stop(c = 0) { if (going) return; going = true; for (const k of kids) k.kill('SIGINT'); room.close(); await erv('down').catch(() => { }); process.exit(c); }
+const kids = []; let going = false; async function stop(c = 0) { if (going) return; going = true; await Promise.all(kids.map(k => k.exitCode !== null ? 0 : new Promise(r => { k.once('exit', r); k.kill('SIGINT'); }))); room.close(); await erv('down').catch(() => { }); process.exit(c); }
 process.on('SIGINT', () => stop()); process.on('SIGTERM', () => stop());
 console.log('· 测试链'); /* 场景从四个月前搭起，订阅与支持才有月份可看；搭到最后正好是现在 */ scene.ahead ??= -123 * 86400; process.env.AHEAD = String(scene.ahead); await erv('up');
 /* 订阅合约：照样编译、照样部署，收款币是测试链上的 USDC */

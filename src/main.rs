@@ -15,6 +15,18 @@ async fn main() -> Result<()> {
     app.start();
     let at = tokio::net::TcpListener::bind(&app.cfg.listen).await.with_context(|| app.cfg.listen.clone())?;
     tracing::info!("nedavah at {}", app.cfg.origin);
-    axum::serve(at, web::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    // Told to stop, it lets what is under way finish and is gone in three seconds. A page's live
+    // stream never ends of itself: waiting for that would leave this process at work on the same
+    // books beside the one that follows it, telling its news to nobody.
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signals");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {} _ = term.recv() => {} }
+        let _ = stop.send(true);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        std::process::exit(0);
+    });
+    let mut s = stopped.clone();
+    axum::serve(at, web::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(async move { let _ = s.wait_for(|x| *x).await; }).await?;
     Ok(())
 }

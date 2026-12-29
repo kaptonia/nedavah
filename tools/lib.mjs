@@ -85,5 +85,6 @@ export async function monthly(user, k, root, usdc, months, { name = '', words = 
 const CHARGED = '0x1acf103236c1f9ea218f4f6eb7e6699cf96b9bc3403fe19e4e0792545cfaf613', MISSED = '0x8860b7f8bd39c9adaff44e5040fd919e77e95f198571f00a1337745681032479';
 export async function charge(from, contract, l) { const r = await call(from, contract, '0xd66062ee' + ids(l)); return { ...r, got: r.logs.filter(x => x.topics[0] === CHARGED).length, missed: r.logs.filter(x => x.topics[0] === MISSED).length }; }
 export async function collect(user) { const v = await user.api('/subs/owing'), c = v.chains[0]; if (!c?.now.length && !c?.short.length) return { got: 0, missed: 0 }; return charge(v.to, (await user.api('/config')).chains[0].monthly, [...c.now, ...c.short].map(x => x.id)); }
+export const cancelAll = (from, contract, to = from) => call(from, contract, '0x' + K.hex(K.keccak256(new TextEncoder().encode('cancelAll(address)'))).slice(0, 8) + pad(to));
 export const cancel = async (from, contract, l) => call(from, contract, '0xbdccc3f4' + ids(l));
 export const background = (cmd, args, opt) => spawn(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'], ...opt });

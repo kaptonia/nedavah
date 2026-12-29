@@ -28,6 +28,22 @@ contract Thief {
     function transferFrom(address, address, uint256) external returns (bool) { if (address(m) != address(0)) try m.charge(ids) returns (uint256 x) { got += x; } catch {} return true; }
 }
 
+/// A ledger and its company, as far as they are asked.
+contract Company {
+    mapping(address => bool) public holds; mapping(address => bool) managers; Ledger public ledger;
+    constructor() { ledger = new Ledger(); }
+    function seat(address a, bool on) external { holds[a] = on; }
+    function manage(address a, bool on) external { managers[a] = on; }
+    function managerOf(address a) external view returns (bool, uint32, string[] memory) { string[] memory t = new string[](1); t[0] = "nedavah"; return (managers[a], 1, t); }
+    function act(address to, bytes calldata d) external { (bool ok, bytes memory r) = to.call(d); if (!ok) assembly { revert(add(r, 32), mload(r)) } }
+}
+contract Ledger { address public immutable company = msg.sender; }
+/// Contracts that answer a question about a company with something else.
+contract Odd {
+    uint256 immutable kind; constructor(uint256 k) { kind = k; }
+    fallback() external { uint256 k = kind; assembly { switch k case 0 { return(0, 0) } case 1 { mstore(0, not(0)) return(0, 32) } case 2 { mstore(0, 2) return(0, 32) } case 3 { mstore(0, address()) return(0, 32) } case 4 { mstore(0, 1) return(0, 31) } case 5 { invalid() } default { mstore(0, caller()) return(0, 64) } } }
+}
+
 contract MonthlyTest is Test {
     Coin c; Monthly m;
     uint256 constant PK = 0xA11CE; address reader; address to = address(0xB0B);
@@ -38,8 +54,8 @@ contract MonthlyTest is Test {
     function start(uint96 a, uint8 n) internal returns (bytes32) { return start(reader, 1, a, n); }
     function one(bytes32 id) internal pure returns (bytes32[] memory l) { l = new bytes32[](1); l[0] = id; }
     function take(bytes32 id) internal returns (uint256) { vm.prank(to); return m.charge(one(id)); }
-    function end(bytes32 id) internal view returns (uint24 e) { (,,,, e,) = m.plans(id); }
-    function last(bytes32 id) internal view returns (uint24 l) { (,,, l,,) = m.plans(id); }
+    function end(bytes32 id) internal view returns (uint24 e) { (,,,, e,,) = m.plans(id); }
+    function last(bytes32 id) internal view returns (uint24 l) { (,,, l,,,) = m.plans(id); }
     function civil(uint256 y, uint256 mo, uint256 d) internal pure returns (uint256) { unchecked { uint256 yy = mo <= 2 ? y - 1 : y; uint256 yoe = yy % 400; uint256 doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1; return (yy / 400 * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 1 days; } }
 
     // ---- the calendar
@@ -57,11 +73,11 @@ contract MonthlyTest is Test {
 
     // ---- opening
 
-    function test_open_takes_the_first_month_wallet_to_wallet() public { bytes32 id = start(5e6, 12); assertEq(id, m.idOf(reader, bytes32(uint256(1)))); assertEq(c.balanceOf(to), 5e6); assertEq(c.balanceOf(address(m)), 0); (address p, uint96 a, address t, uint24 l, uint24 e, uint40 at) = m.plans(id); assertEq(p, reader); assertEq(a, 5e6); assertEq(t, to); assertEq(l, 2026 * 12 + 11); assertEq(e, l + 11); assertEq(at, T0); }
+    function test_open_takes_the_first_month_wallet_to_wallet() public { bytes32 id = start(5e6, 12); assertEq(id, m.idOf(reader, bytes32(uint256(1)))); assertEq(c.balanceOf(to), 5e6); assertEq(c.balanceOf(address(m)), 0); (address p, uint96 a, address t, uint24 l, uint24 e, uint40 at, uint8 round) = m.plans(id); assertEq(p, reader); assertEq(a, 5e6); assertEq(t, to); assertEq(l, 2026 * 12 + 11); assertEq(e, l + 11); assertEq(at, T0); assertEq(round, 0); }
     function test_a_plan_opens_once_even_after_cancelling() public { bytes32 id = start(5e6, 3); vm.prank(reader); vm.expectRevert(Monthly.Used.selector); m.open(bytes32(uint256(1)), to, 5e6, 3); vm.prank(reader); m.cancel(one(id)); vm.prank(reader); vm.expectRevert(Monthly.Used.selector); m.open(bytes32(uint256(1)), to, 5e6, 3); }
     function test_nobody_takes_a_name_before_the_reader(address x) public { vm.assume(x != reader && x != to && x != address(0) && x != address(m) && x != address(c)); ready(x); start(x, 1, 1, 12); bytes32 id = start(5e6, 3); assertEq(id, m.idOf(reader, bytes32(uint256(1)))); assertEq(last(id), 2026 * 12 + 11); }
     function test_bad_terms() public { address[5] memory t = [address(0), reader, to, to, to]; uint96[5] memory a = [uint96(1), 1, 0, 1, 1]; uint8[5] memory n = [3, 3, 3, 0, 13]; for (uint256 i; i < 5; i++) { vm.prank(reader); vm.expectRevert(Monthly.BadTerms.selector); m.open(0, t[i], a[i], n[i]); } }
-    function test_an_unpaid_first_month_opens_nothing() public { vm.prank(reader); c.approve(address(m), 0); vm.prank(reader); vm.expectRevert(); m.open(0, to, 5e6, 3); c.set(1); vm.prank(reader); vm.expectRevert(Monthly.Unpaid.selector); m.open(0, to, 5e6, 3); (address p,,,,,) = m.plans(m.idOf(reader, 0)); assertEq(p, address(0)); }
+    function test_an_unpaid_first_month_opens_nothing() public { vm.prank(reader); c.approve(address(m), 0); vm.prank(reader); vm.expectRevert(); m.open(0, to, 5e6, 3); c.set(1); vm.prank(reader); vm.expectRevert(Monthly.Unpaid.selector); m.open(0, to, 5e6, 3); (address p,,,,,,) = m.plans(m.idOf(reader, 0)); assertEq(p, address(0)); }
     function permitted(uint256 value, uint256 until) internal returns (uint8 v, bytes32 r, bytes32 s) { vm.prank(reader); c.approve(address(m), 0); return vm.sign(PK, c.digest(reader, address(m), value, until)); }
     function test_open_with_a_signed_permission() public { (uint8 v, bytes32 r, bytes32 s) = permitted(60e6, T0 + 1); vm.prank(reader); bytes32 id = m.openWithPermit(0, to, 5e6, 12, 60e6, T0 + 1, v, r, s); assertEq(c.allowance(reader, address(m)), 55e6); vm.warp(civil(2027, 1, 25)); assertEq(take(id), 5e6); }
     /// Whoever hands the permission in first stops nothing.
@@ -103,6 +119,28 @@ contract MonthlyTest is Test {
     function test_the_author_ends_them() public { bytes32[] memory l = crowd(4); vm.prank(to); m.cancel(l); for (uint256 i; i < 4; i++) assertEq(end(l[i]), 0); vm.warp(civil(2027, 1, 25)); vm.prank(to); assertEq(m.charge(l), 0); }
     function test_nobody_else_ends_it(address x) public { vm.assume(x != reader && x != to); bytes32 id = start(5e6, 12); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancel(one(id)); assertGt(end(id), 0); }
 
+    // ---- all at once
+
+    function test_all_at_once() public { bytes32[] memory l = crowd(5); vm.prank(reader); bytes32 other = m.open(0, address(0xCAFE), 5e6, 12); vm.prank(to); m.cancelAll(to); bytes32 later = start(5e6, 12); vm.warp(civil(2027, 1, 25)); vm.prank(to); assertEq(m.charge(l), 0); assertEq(take(later), 5e6); vm.prank(address(0xCAFE)); assertEq(m.charge(one(other)), 5e6); }
+    function test_nobody_else_ends_all(address x) public { vm.assume(x != to); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancelAll(to); }
+    function test_the_last_round_is_the_last() public { vm.startPrank(to); for (uint256 i; i < 255; i++) m.cancelAll(to); vm.expectRevert(); m.cancelAll(to); vm.stopPrank(); bytes32 id = start(5e6, 12); vm.warp(civil(2027, 1, 25)); assertEq(take(id), 5e6); }
+
+    // ---- a company
+
+    address seat = address(0x5EA7); address boss = address(0xB055);
+    function company() internal returns (Company co, bytes32 id, address led) { co = new Company(); led = address(co.ledger()); co.seat(seat, true); co.manage(boss, true); vm.prank(reader); id = m.open(bytes32(uint256(9)), led, 5e6, 12); vm.warp(civil(2027, 1, 25)); }
+    function test_a_holder_or_a_manager_comes_for_the_company() public { (, bytes32 id, address led) = company(); vm.prank(seat); assertEq(m.charge(one(id)), 5e6); assertEq(c.balanceOf(led), 10e6); assertEq(c.balanceOf(seat), 0); vm.prank(boss); assertEq(m.charge(one(id)), 0); vm.warp(civil(2027, 2, 25)); vm.prank(boss); assertEq(m.charge(one(id)), 5e6); assertEq(c.balanceOf(led), 15e6); assertEq(c.balanceOf(boss), 0); }
+    function test_a_stranger_does_not(address x) public { (Company co, bytes32 id, address led) = company(); vm.assume(x != seat && x != boss && x != led); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(one(id)); co; }
+    function test_who_has_left_does_not() public { (Company co, bytes32 id,) = company(); co.seat(seat, false); co.manage(boss, false); address[2] memory l = [seat, boss]; for (uint256 i; i < 2; i++) { vm.prank(l[i]); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(one(id)); } }
+    function test_one_of_the_company_ends_nothing_alone() public { (Company co, bytes32 id, address led) = company(); address[2] memory l = [seat, boss]; for (uint256 i; i < 2; i++) { vm.startPrank(l[i]); vm.expectRevert(Monthly.NotAllowed.selector); m.cancel(one(id)); vm.expectRevert(Monthly.NotAllowed.selector); m.cancelAll(led); vm.stopPrank(); } vm.prank(reader); m.cancel(one(id)); assertEq(end(id), 0); co; }
+    function test_the_company_ends_one_or_all() public { (Company co, bytes32 id, address led) = company(); vm.prank(reader); bytes32 b = m.open(bytes32(uint256(10)), led, 1e6, 12); co.act(address(m), abi.encodeCall(m.cancel, (one(id)))); assertEq(end(id), 0); vm.warp(civil(2027, 2, 25)); vm.prank(seat); assertEq(m.charge(one(b)), 1e6); vm.expectEmit(address(m)); emit Monthly.AllCancelled(led, address(co)); co.act(address(m), abi.encodeCall(m.cancelAll, (led))); vm.warp(civil(2027, 3, 25)); vm.prank(seat); assertEq(m.charge(one(b)), 0); }
+    function test_a_company_ends_only_its_own() public { (Company co,,) = company(); (, bytes32 id2, address led2) = company2(); vm.expectRevert(Monthly.NotAllowed.selector); co.act(address(m), abi.encodeCall(m.cancelAll, (led2))); vm.expectRevert(Monthly.NotAllowed.selector); co.act(address(m), abi.encodeCall(m.cancel, (one(id2)))); vm.expectRevert(Monthly.NotAllowed.selector); co.act(address(m), abi.encodeCall(m.cancelAll, (to))); }
+    function company2() internal returns (Company co, bytes32 id, address led) { co = new Company(); led = address(co.ledger()); vm.prank(reader); id = m.open(bytes32(uint256(11)), led, 5e6, 12); }
+    /// Somebody with a seat in two companies takes for both in one go, and each gets its own.
+    function test_two_companies_in_one_go() public { (Company a, bytes32 x, address la) = company(); (Company b, bytes32 y, address lb) = company2(); b.seat(seat, true); vm.warp(civil(2027, 2, 25)); bytes32[] memory l = new bytes32[](3); l[0] = x; l[1] = y; l[2] = x; vm.prank(seat); assertEq(m.charge(l), 10e6); assertEq(c.balanceOf(la), 10e6); assertEq(c.balanceOf(lb), 10e6); b.seat(seat, false); vm.warp(civil(2027, 3, 25)); vm.prank(seat); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(l); a; }
+    /// A payee whose code answers nonsense is a payee without a company.
+    function test_odd_answers_open_nothing(uint8 k, address x) public { address odd = address(new Odd(k % 7)); vm.assume(x != odd && x != reader && x != address(0)); vm.prank(reader); bytes32 id = m.open(bytes32(uint256(12)), odd, 5e6, 12); vm.warp(civil(2027, 1, 25)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge{gas: 3e6}(one(id)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancelAll{gas: 3e6}(odd); vm.prank(odd); assertEq(m.charge(one(id)), 5e6); }
+
     // ---- whatever happens
 
     /// Any run of visits takes at most one payment a calendar month, none past the end.
@@ -120,11 +158,11 @@ contract Hand is Test {
     function begin(uint8 who, uint8 to, uint96 a, uint8 n) external { address p = vm.addr(bound(who, 1, 4)); a = uint96(bound(a, 1, 1e9)); n = uint8(bound(n, 1, 12)); vm.prank(p); try m.open(bytes32(++salt), address(uint160(0xA000 + to % 3)), a, n) returns (bytes32 id) { ids.push(id); most[id] = uint256(a) * n; got[id] = a; inMonth[id][m.monthOf(block.timestamp)] = 1; spent[p] += a; } catch {} }
     /// An author comes for all that are theirs, some twice.
     function collect(uint8 to, uint8 twice) external {
-        address a = address(uint160(0xA000 + to % 3)); uint256 n; for (uint256 i; i < ids.length; i++) { (,, address t,,,) = m.plans(ids[i]); if (t == a) n++; } if (n == 0) return; bytes32[] memory l = new bytes32[](n + 1); uint256 k; uint24[] memory before = new uint24[](n + 1);
-        for (uint256 i; i < ids.length; i++) { (,, address t, uint24 last,,) = m.plans(ids[i]); if (t == a) { before[k] = last; l[k++] = ids[i]; } } l[n] = l[twice % n]; uint256 had = c.balanceOf(a); vm.prank(a); uint256 taken = m.charge(l); if (c.balanceOf(a) - had != taken) worst = 1; uint24 now_ = m.monthOf(block.timestamp);
-        for (uint256 i; i < n; i++) { (address p, uint96 v,, uint24 last,,) = m.plans(l[i]); if (last != before[i]) { if (dead[l[i]] || last != now_ || ++inMonth[l[i]][last] > 1) worst = 2; got[l[i]] += v; spent[p] += v; } }
+        address a = address(uint160(0xA000 + to % 3)); uint256 n; for (uint256 i; i < ids.length; i++) { (,, address t,,,,) = m.plans(ids[i]); if (t == a) n++; } if (n == 0) return; bytes32[] memory l = new bytes32[](n + 1); uint256 k; uint24[] memory before = new uint24[](n + 1);
+        for (uint256 i; i < ids.length; i++) { (,, address t, uint24 last,,,) = m.plans(ids[i]); if (t == a) { before[k] = last; l[k++] = ids[i]; } } l[n] = l[twice % n]; uint256 had = c.balanceOf(a); vm.prank(a); uint256 taken = m.charge(l); if (c.balanceOf(a) - had != taken) worst = 1; uint24 now_ = m.monthOf(block.timestamp);
+        for (uint256 i; i < n; i++) { (address p, uint96 v,, uint24 last,,,) = m.plans(l[i]); if (last != before[i]) { if (dead[l[i]] || last != now_ || ++inMonth[l[i]][last] > 1) worst = 2; got[l[i]] += v; spent[p] += v; } }
     }
-    function stop(uint256 i, bool author) external { if (ids.length == 0) return; bytes32[] memory l = new bytes32[](1); l[0] = ids[i % ids.length]; (address p,, address t,,,) = m.plans(l[0]); vm.prank(author ? t : p); m.cancel(l); dead[l[0]] = true; }
+    function stop(uint256 i, bool author) external { if (ids.length == 0) return; bytes32[] memory l = new bytes32[](1); l[0] = ids[i % ids.length]; (address p,, address t,,,,) = m.plans(l[0]); vm.prank(author ? t : p); m.cancel(l); dead[l[0]] = true; }
     function fill(uint8 who, uint32 v) external { address p = vm.addr(bound(who, 1, 4)); c.mint(p, v); minted[p] += v; }
     function allow(uint8 who, uint96 v) external { vm.prank(vm.addr(bound(who, 1, 4))); c.approve(address(m), v); }
     function wait_(uint32 s) external { vm.warp(block.timestamp + bound(s, 1, 45 days)); }
