@@ -1,13 +1,17 @@
-// 字标：自己画的几何无衬线小写。一种笔画粗细，n 与 h 同一个拱，d 与 a 同一个圆。改数字重跑：node tools/wordmark.mjs，把结果放进 web/js/mark.js 与 web/icon.svg
-const f = n => +n.toFixed(2), W = 13.6, X = 30, B = 92, T = 0, r = (B - X - W) / 2, cy = (X + B) / 2, h = W / 2, rx = 22.2;
-const s = d => `<path d="${d}"/>`, p = d => `<path d="${d}" fill="currentColor" stroke="none"/>`;
-const stem = (x, y) => s(`M${f(x)} ${y}V${B}`), arch = x => s(`M${f(x)} ${f(cy + 3)}V${f(cy)}A${rx} ${f(r)} 0 0 1 ${f(x + 2 * rx)} ${f(cy)}V${B}`), ring = x => s(`M${f(x + 2 * r)} ${f(cy)}A${f(r)} ${f(r)} 0 1 1 ${f(x)} ${f(cy)}A${f(r)} ${f(r)} 0 1 1 ${f(x + 2 * r)} ${f(cy)}Z`);
-const G = {
-  n: x => [2 * rx + W, stem(x + h, X) + arch(x + h)], h: x => [2 * rx + W, stem(x + h, T) + arch(x + h)],
-  d: x => [2 * r + W, ring(x + h) + stem(x + h + 2 * r, T)], a: x => [2 * r + W, ring(x + h) + stem(x + h + 2 * r, X)],
-  e: x => { const a = 47 * Math.PI / 180, c = x + h + r; return [2 * r + W, s(`M${f(x + h)} ${f(cy)}H${f(c + r)}A${f(r)} ${f(r)} 0 1 0 ${f(c + r * Math.cos(a))} ${f(cy + r * Math.sin(a))}`)]; },
-  v: x => { const w = 57, k = 14.8, b = 16.4; return [w, p(`M${f(x)} ${X}H${f(x + k)}L${f(x + w / 2)} ${B - 19}L${f(x + w - k)} ${X}H${f(x + w)}L${f(x + w / 2 + b / 2)} ${B}H${f(x + w / 2 - b / 2)}Z`)]; }
-};
-const GAP = { ne: 10, ed: 8, da: 12, av: 4.5, va: 2.5, ah: 13 }; let x = 0, out = ''; const word = 'nedavah';
-[...word].forEach((c, i) => { const [w, g] = G[c](x); out += g; x += w + (GAP[c + word[i + 1]] ?? 0); });
-console.log(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(x)} 93" fill="none" stroke="currentColor" stroke-width="${W}" role="img" aria-label="Nedavah">${out}</svg>`);
+// 字标：Frank Ruhl Libre 的 SemiBold(SIL OFL)，字母转成图形，字距手调。重画：node tools/wordmark.mjs FrankRuhlLibre-SemiBold.ttf
+//   写 web/js/mark.js 与 web/icon.svg。字体本身不进仓，网页也不加载它
+import { readFileSync, writeFileSync } from 'node:fs';
+const b = readFileSync(process.argv[2]), u16 = o => b.readUInt16BE(o), i16 = o => b.readInt16BE(o), u32 = o => b.readUInt32BE(o), T = Object.fromEntries(Array.from({ length: u16(4) }, (_, i) => { const o = 12 + i * 16; return [b.toString('latin1', o, o + 4), u32(o + 8)]; }));
+const em = u16(T.head + 18), long = i16(T.head + 50), hm = u16(T.hhea + 34), loca = i => long ? u32(T.loca + 4 * i) : 2 * u16(T.loca + 2 * i), wide = i => u16(T.hmtx + 4 * Math.min(i, hm - 1));
+function glyph(ch) { const c = ch.codePointAt(0); for (let i = 0; i < u16(T.cmap + 2); i++) { const s = T.cmap + u32(T.cmap + 8 + 8 * i); if (u16(s) === 4) { const n = u16(s + 6) / 2; for (let k = 0; k < n; k++) if (c <= u16(s + 14 + 2 * k)) { const a = u16(s + 16 + 2 * n + 2 * k), d = u16(s + 16 + 4 * n + 2 * k), p = s + 16 + 6 * n + 2 * k, r = u16(p); if (c < a) break; return r ? (u16(p + r + 2 * (c - a)) + d) & 65535 : (c + d) & 65535; } } if (u16(s) === 12) for (let k = 0; k < u32(s + 12); k++) { const o = s + 16 + 12 * k; if (c >= u32(o) && c <= u32(o + 4)) return u32(o + 8) + c - u32(o); } } throw new Error('没有这个字母 ' + ch); }
+/* 一个字母的轮廓：每圈一串点，记着是不是在线上 */
+function rings(g) {
+  let o = T.glyf + loca(g); if (loca(g) === loca(g + 1)) return []; const n = i16(o); if (n < 0) throw new Error('拼起来的字母，这里用不到'); const ends = Array.from({ length: n }, (_, i) => u16(o + 10 + 2 * i)), count = ends.at(-1) + 1; o += 10 + 2 * n; o += 2 + u16(o); const fl = []; while (fl.length < count) { const f = b[o++]; fl.push(f); if (f & 8) for (let r = b[o++]; r--;) fl.push(f); }
+  const axis = (sh, same) => { let v = 0; return fl.map(f => { if (f & sh) { const d = b[o++]; v += f & same ? d : -d; } else if (!(f & same)) { v += i16(o); o += 2; } return v; }); }, xs = axis(2, 16), ys = axis(4, 32); let from = 0; return ends.map(e => { const l = []; for (; from <= e; from++) l.push([xs[from], ys[from], fl[from] & 1]); return l; });
+}
+const f = n => String(+n.toFixed(1)), k = 100 / em, path = (g, x, top) => rings(g).map(l => { const p = ([a, c]) => `${f(x + a * k)} ${f(top - c * k)}`, mid = (a, c) => [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2, 1]; const s = l.findIndex(q => q[2]); l = s < 0 ? [mid(l[0], l.at(-1)), ...l] : [...l.slice(s), ...l.slice(0, s)]; let d = 'M' + p(l[0]); for (let i = 1; i <= l.length; i++) { const q = l[i % l.length]; if (q[2]) { if (i < l.length) d += 'L' + p(q); } else { const nx = l[(i + 1) % l.length], to = nx[2] ? nx : mid(q, nx); d += `Q${p(q)} ${p(to)}`; if (nx[2]) i++; } } return d + 'Z'; }).join('');
+/* v 两侧收紧，d 与 a、a 与 h 之间松一点；其余照字体的字宽 */
+const GAP = { av: -1.7, va: -1.7, ne: .2, da: .7, ah: 1.1 }, word = 'nedavah', gs = [...word].map(glyph), box = g => rings(g).flat().reduce((m, [x, y]) => [Math.min(m[0], x), Math.max(m[1], x), Math.min(m[2], y), Math.max(m[3], y)], [9e9, -9e9, 9e9, -9e9]); const all = gs.map(box), up = Math.max(...all.map(m => m[3])) * k, low = Math.min(...all.map(m => m[2])) * k; let x = -all[0][0] * k, d = ''; gs.forEach((g, i) => { d += path(g, x, up); x += i < gs.length - 1 ? wide(g) * k + (GAP[word[i] + word[i + 1]] ?? 0) : all[i][1] * k; });
+writeFileSync(new URL('../web/js/mark.js', import.meta.url), `/* 字标。改形状去 tools/wordmark.mjs */\nexport const MARK = \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(x)} ${f(up - low)}" fill="currentColor" role="img" aria-label="nedavah"><path d="${d}"/></svg>\`;\n`);
+const n = all[0], w = (n[1] - n[0]) * k, h = (n[3] - n[2]) * k, side = Math.max(w, h) * 1.14; writeFileSync(new URL('../web/icon.svg', import.meta.url), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${f(-(side - w) / 2)} ${f(-(side - h) / 2)} ${f(side)} ${f(side)}"><style>path{fill:#6b4413}@media(prefers-color-scheme:dark){path{fill:#f0d6a4}}</style><path d="${path(gs[0], -n[0] * k, n[3] * k)}"/></svg>\n`);
+console.log(`字宽 ${f(x)}，高 ${f(up - low)}，字身 ${f(h)}`);
