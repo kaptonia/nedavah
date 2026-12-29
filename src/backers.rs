@@ -1,12 +1,11 @@
 //! Who stands behind an author or a project, and behind whom an account stands. Each person is one
-//! line however often they paid: whether they subscribe, how many times they gave once, and in
-//! which months. Amounts are never part of it, and nobody is ordered by them.
+//! line however often they paid: whether they subscribe, for how many months they have paid, and
+//! how many times they gave once. Amounts are never part of it, and nobody is ordered by them.
 use crate::accounts::card;
-use crate::monthly::month_of;
 use crate::{identity, projects, works, App};
 use rusqlite::params;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 pub struct Line { pub id: i64, pub root: String, pub project: Option<String>, pub name: String, pub words: String, pub who: Option<String>, pub payer: String, pub time: i64, pub quiet: bool, pub plan: Option<String>, pub active: bool, pub began: i64, pub settled: bool }
 /// The account is the one that was signed in, or the payer's own when it has one here.
@@ -18,10 +17,9 @@ pub fn lines(app: &App, wh: &str, k: &str) -> Vec<Line> {
 fn charged(app: &App, plan: &str) -> Vec<i64> { app.db.run(|c| { let mut s = c.prepare("SELECT month FROM charges WHERE sub=? ORDER BY month")?; let r = s.query_map([plan], |r| r.get(0))?.collect(); r }).unwrap_or_default() }
 
 fn sum(app: &App, l: &[&Line]) -> Value {
-    let mut m: BTreeMap<i64, (i64, bool)> = BTreeMap::new();
-    for x in l { match &x.plan { Some(p) => for k in charged(app, p) { m.entry(k).or_default().1 = true }, None => m.entry(month_of(x.time)).or_default().0 += 1 } }
+    let m: BTreeSet<i64> = l.iter().filter_map(|x| x.plan.as_deref()).flat_map(|p| charged(app, p)).collect();
     json!({"since": l.iter().filter(|x| x.active).map(|x| x.began).min(), "was": l.iter().any(|x| x.plan.is_some()), "times": l.iter().filter(|x| x.plan.is_none()).count(), "last": l.iter().map(|x| x.time).max(), "quiet": l.iter().all(|x| x.quiet), "settled": l.iter().all(|x| x.settled),
-        "months": m.iter().map(|(k, (n, s))| json!([k, n, s])).collect::<Vec<_>>()})
+        "months": m.len()})
 }
 /// Subscribers first, the longest standing at the head; then those who gave once, the latest at
 /// the head. A name given to the author alone is shown to the author and to whoever gave it.
