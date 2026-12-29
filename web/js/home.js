@@ -44,7 +44,7 @@ async function draw() {
 const still = (b, v) => b.isConnected && !query && b.dataset.v === v;
 function tabs(v) {
   if (!v) return put(bar); const f = first(), dot = el('i', { class: 'dot2', hidden: true });
-  put(bar, el('nav', { class: 'tabs' }, [f, f === 'picks' ? 'subs' : 'picks', 'projects'].map(k => el('a', { href: k === f ? '/' : '/?v=' + k, class: k === v ? 'on' : '', 'aria-current': k === v ? 'page' : null, onclick: e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); e.stopPropagation(); history.replaceState(history.state, '', k === f ? '/' : '/?v=' + k); draw(); } }, S.home.tab[k], k === 'subs' && dot))), el('a', { class: 'btn ghost sm', href: '/tune' }, icon('tune', 17), S.home.tune));
+  put(bar, el('nav', { class: 'tabs' }, [f, f === 'picks' ? 'subs' : 'picks', 'projects'].map(k => el('a', { href: k === f ? '/' : '/?v=' + k, class: k === v ? 'on' : '', 'aria-current': k === v ? 'page' : null, onclick: e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); e.stopPropagation(); history.replaceState(history.state, '', k === f ? '/' : '/?v=' + k); draw(); } }, S.home.tab[k], k === 'subs' && dot))), el('a', { class: 'btn ghost sm', href: '/tune', 'aria-label': S.home.tune }, icon('tune', 17), el('span', {}, S.home.tune)));
   if (me.v && v !== 'subs') api('/me/stream').then(r => { dot.hidden = !(r.works[0]?.added > store.get('stream', 0)); }).catch(() => { });
 }
 /* 推荐 */

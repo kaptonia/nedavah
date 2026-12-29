@@ -95,11 +95,15 @@ CREATE TABLE IF NOT EXISTS supports(
   block_hash TEXT NOT NULL, time INTEGER NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, account TEXT, name TEXT NOT NULL, words TEXT NOT NULL DEFAULT '',
   project TEXT, plan TEXT, seen TEXT NOT NULL DEFAULT 'public', state TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(chain,tx,log_index));
 CREATE INDEX IF NOT EXISTS supports_root ON supports(root, id);
--- Monthly support: the plan on the chain, and what this site knows beside it.
+-- Monthly support: the plan on the chain, and what this site knows beside it. Months count from
+-- year 0; `missed` is the month the author came and the wallet was short.
 CREATE TABLE IF NOT EXISTS subs(
   id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, project TEXT, name TEXT NOT NULL, words TEXT NOT NULL, seen TEXT NOT NULL DEFAULT 'public',
-  state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, end_month INTEGER NOT NULL, last_month INTEGER NOT NULL, next_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS subs_due ON subs(state, next_at);
+  state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, months INTEGER NOT NULL, end_month INTEGER NOT NULL DEFAULT 0, last_month INTEGER NOT NULL DEFAULT 0, paid_at INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS subs_root ON subs(root, state);
+-- How far each contract has been read, and the reminders an author has had.
+CREATE TABLE IF NOT EXISTS looked(name TEXT PRIMARY KEY, block INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS called(root TEXT NOT NULL, month INTEGER NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(root,month,step));
 CREATE INDEX IF NOT EXISTS subs_account ON subs(account);
 -- The months a subscription was paid for, counted from year 0.
 CREATE TABLE IF NOT EXISTS charges(sub TEXT NOT NULL, month INTEGER NOT NULL, tx TEXT NOT NULL, PRIMARY KEY(sub,month));

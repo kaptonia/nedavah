@@ -21,10 +21,6 @@ pub struct Config {
     pub stand_in: Option<String>,
     /// Sample only. The control room that plays Zikaron and the faucet.
     pub control: Option<String>,
-    /// A file with the key that triggers monthly support, for its owner's eyes only. It needs a
-    /// little ETH on each chain and can take nothing for itself.
-    #[serde(default)]
-    pub trigger_key: Option<PathBuf>,
     /// Sample only. Seconds this site's clock runs ahead of the world's.
     #[serde(default)]
     pub ahead: i64,

@@ -174,7 +174,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/invites/{inv}", get(chat::peek).post(chat::use_invite))
         .route("/talks/{id}/files", post(chat::put_file).layer(DefaultBodyLimit::max(26 << 20))).route("/files/{file}", get(chat::get_file))
         .route("/reports", post(moderation::report).get(moderation::list)).route("/reports/{id}", post(moderation::act))
-        .route("/subs", get(monthly::mine).post(monthly::begin)).route("/subs/before", get(monthly::before)).route("/subs/{id}", delete(monthly::stop)).route("/subs/{id}/cancel", post(monthly::cancel))
+        .route("/subs", get(monthly::mine).post(monthly::begin)).route("/subs/before", get(monthly::before)).route("/subs/owing", get(monthly::owing)).route("/subs/{id}", put(monthly::sent).delete(monthly::stop))
         .route("/shops/{root}", get(shop::show).put(shop::save))
         .route("/shops/{root}/items/{id}", get(shop::item)).route("/shops/{root}/sold/{item}", get(shop::sold))
         .route("/shop/images", post(shop::image).layer(DefaultBodyLimit::max(9 << 20))).route("/shop/images/{sha}", get(shop::picture))
@@ -196,7 +196,7 @@ async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
     json!({"origin": c.origin, "sample": c.sample, "now": now(),
-        "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "shops": x.shop_from.is_some(), "monthly": x.monthly.as_ref().filter(|_| app.trigger.is_some()), "trigger": app.trigger.as_ref().map(|t| &t.address)})).collect::<Vec<_>>(),
+        "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "shops": x.shop_from.is_some(), "monthly": x.monthly})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})
 }
 

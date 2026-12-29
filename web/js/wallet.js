@@ -38,6 +38,15 @@ export async function balances(c, a) { const [u, g] = await Promise.all([rpc(c, 
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 export async function fee(c, from, to, units) { const [g, p] = await Promise.all([rpc(c, 'eth_estimateGas', [{ from, to: c.usdc, data: '0xa9059cbb' + pad(to) + word(units) }]), rpc(c, 'eth_gasPrice', [])]); return BigInt(g) * BigInt(p) * 13n / 10n; }
 export async function pay(w, c, from, to, units) { await useChain(w, c); if (await chainNow(w) !== c.id) throw new WalletError(S.w.wrongChain(c.name)); return ask(w.p, 'eth_sendTransaction', [{ from, to: c.usdc, value: '0x0', data: '0xa9059cbb' + pad(to) + word(units), chainId: '0x' + c.id.toString(16) }]); }
+/* ---------- 订阅合约（contracts/src/Monthly.sol） */
+export const send = async (w, c, from, to, data) => { if (await chainNow(w) !== c.id) throw new WalletError(S.w.wrongChain(c.name)); return ask(w.p, 'eth_sendTransaction', [{ from, to, value: '0x0', data, chainId: '0x' + c.id.toString(16) }]); };
+export async function receipt(c, tx, alive = () => true) { for (let i = 0; alive() && i < 200; i++) { try { const r = await rpc(c, 'eth_getTransactionReceipt', [tx]); if (r) return { ok: r.status === '0x1', logs: r.logs }; } catch { } await new Promise(r => setTimeout(r, i < 20 ? 1500 : 4000)); } }
+export const plain = async (c, a) => { const x = await rpc(c, 'eth_getCode', [a, 'latest']); return !x || x === '0x'; };
+const hx = x => x.slice(2).padStart(64, '0'), list = l => word(32) + word(l.length) + l.map(x => hx(x.id)).join('');
+export const openOf = t => '0xf8fe4493' + hx(t.salt) + pad(t.to) + word(t.amount) + word(t.months);
+export const openPermitOf = (t, p) => '0x2bc175ab' + hx(t.salt) + pad(t.to) + word(t.amount) + word(t.months) + word(p.value) + word(p.deadline) + word(p.v) + p.r + p.s;
+export const approveOf = (to, units) => '0x095ea7b3' + pad(to) + word(units), chargeOf = l => '0xd66062ee' + list(l), cancelOf = l => '0xbdccc3f4' + list(l);
+export const CHARGED = '0x1acf103236c1f9ea218f4f6eb7e6699cf96b9bc3403fe19e4e0792545cfaf613', MISSED = '0x8860b7f8bd39c9adaff44e5040fd919e77e95f198571f00a1337745681032479';
 export const headOf = async c => parseInt(await rpc(c, 'eth_blockNumber', []), 16);
 export const nonceOf = async (c, a, at = 'pending') => parseInt(await rpc(c, 'eth_getTransactionCount', [a, at]), 16);
 /* 那一笔没了：它那个序号已经被别的交易用掉，又找不到对应的转账，才交回 lost。节点不认得编号不算数，走私有通道的、加速过的都会这样。

@@ -1,21 +1,21 @@
-/* 订阅：读者在钱包里签两次名，一次允许合约从 USDC 余额里扣，一次确认条款。条款在这里拼好，签什么钱包里看得见。
-   合约每月至多扣一次，金额与收款地址都写死在条款里；站点只决定这个月扣不扣。 */
+/* 订阅：读者自己开，首月当场付；之后每个月由作者来收（collect.js）。合约每月至多让收一次，金额与收款地址开的时候就定死，读者随时可以取消。
+   站点只给一个编号，自己不发交易，也没有钥匙。 */
 import { el, put, api, icon, btn, S, why, toast, act, errLine, clearErr, store, usdc, units, checksum, grouped, copyKey, day, seg, empty, confirm, nowS, short, avatar, bones, sheet } from './util.js';
 import { conf, me, signedIn, pickWallet } from './session.js';
 import { go } from './main.js';
 import { live } from './live.js';
 import { open, purse, noWallet, fine, dest, line, part } from './give.js';
 import * as W from './wallet.js';
-const LEAST = 1000000n, chainsOf = () => conf.chains.filter(c => c.monthly), domain = c => ({ name: 'nedavah monthly', version: '1', chainId: c.id, verifyingContract: checksum(c.monthly) });
+const chainsOf = () => conf.chains.filter(c => c.monthly);
 export const canSubscribe = () => chainsOf().length > 0;
-const TERMS = [['payer', 'address'], ['to', 'address'], ['amount', 'uint96'], ['months', 'uint8'], ['trigger', 'address'], ['salt', 'uint256'], ['deadline', 'uint256']], PERMIT = [['owner', 'address'], ['spender', 'address'], ['value', 'uint256'], ['nonce', 'uint256'], ['deadline', 'uint256']];
-/* 订阅价由作者自己定，空着就是不开放订阅。最低一元：每月扣款的链上手续费由站点付 */
-export const priceInput = v => el('input', { class: 'inp', name: 'price', inputmode: 'decimal', maxlength: 10, 'aria-label': S.sub.priceOf, placeholder: S.sub.unset, value: v ? usdc(v).replace(/,/g, '') : '' }), priceBox = i => el('div', { class: 'pricebox' }, i, el('span', {}, 'USDC')), priceIn = i => { const t = i.value.trim(); if (!t) return null; const u = units(t); if (!u || u < LEAST || u > 1000000000000n) { i.focus(); throw { say: S.sub.least }; } return String(u); };
+const PERMIT = [['owner', 'address'], ['spender', 'address'], ['value', 'uint256'], ['nonce', 'uint256'], ['deadline', 'uint256']];
+/* 订阅价由作者自己定，空着就是不开放订阅 */
+export const priceInput = v => el('input', { class: 'inp', name: 'price', inputmode: 'decimal', maxlength: 10, 'aria-label': S.sub.priceOf, placeholder: S.sub.unset, value: v ? usdc(v).replace(/,/g, '') : '' }), priceBox = i => el('div', { class: 'pricebox' }, i, el('span', {}, 'USDC')), priceIn = i => { const t = i.value.trim(); if (!t) return null; const u = units(t); if (!u || u > 1000000000000n) { i.focus(); throw { say: S.sub.least }; } return String(u); };
 export function setPrice(a, done) { const i = priceInput(a.price); i.setAttribute('autofocus', ''); const s = sheet({ title: S.sub.priceOf, body: [priceBox(i), el('p', { class: 'hint' }, S.sub.priceNote), errLine()], foot: [btn(S.cancel, () => s.close()), act(S.save, async () => { clearErr(s.box); await api(`/authors/${a.root}/price`, { method: 'PUT', body: { amount: priceIn(i) } }); s.close(); done(); })] }); }
 export const subscribeProject = id => go(`/p/${id}/subscribe`);
 export const subscribe = (root, work) => go(`/a/${root}/subscribe` + (work ? '?work=' + work : ''));
-/* 下次扣款日，与站点同一个算法：下个月的同一天，最晚 24 日 */
-const nextDay = () => { const d = new Date(nowS() * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, Math.min(d.getUTCDate(), 24)) / 1000; };
+/* 作者最早哪天能收下个月：到了下个月，并且离这一次满二十一天。与合约同一个算法 */
+const nextDay = () => { const d = new Date(nowS() * 1000); return Math.max(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000, nowS() + 21 * 86400); };
 /* ---------- 订阅页：左边选，右边结算 */
 export default (page, root) => run(page, root);
 export async function forProject(page, id) {
@@ -52,17 +52,22 @@ async function run(page, root, project) {
   async function send() {
     clearErr(card); const u = units1(), c = one.chain; if (one.who !== 'none' && !nm.value.trim()) { nm.focus(); throw { say: S.sub.needName }; }
     const n = await get(); if (n.no) { g.no(n); throw { quiet: true }; }; if (n.to !== p.to) { p = n; to.aim(p.to); card.querySelector('.subfine').open = true; throw { say: S.pay.changed }; }
-    const b = await W.balances(c, one.from).catch(() => null); if (b && b.usdc < u) throw { say: S.pay.short2(usdc(u - b.usdc), c.name) };
-    const q = await api(`/subs/before?chain=${c.id}&payer=${one.from}`), deadline = q.now + 3600, need = BigInt(q.owed) + u * BigInt(one.months), salt = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, '0')).join(''), ask = BigInt(q.allowed) < need; await W.useChain(one.w, c);
+    const b = await W.balances(c, one.from).catch(() => null); if (b && b.usdc < u) throw { say: S.pay.short2(usdc(u - b.usdc), c.name) }; if (b && !b.eth) throw { say: S.w.noGas };
+    const named = one.who !== 'none', q = await api(`/subs/before?chain=${c.id}&payer=${one.from}`), need = BigInt(q.owed) + u * BigInt(one.months), ask = BigInt(q.allowed) < need; await W.useChain(one.w, c);
+    /* 站点给的条款要与页面上写的一样，不一样就不往钱包里送 */
+    const t = await api('/subs', { method: 'POST', body: { root, work: work || null, project: project?.id, chain: c.id, payer: one.from, amount: String(u), months: one.months, quiet: one.who === 'quiet', name: named ? nm.value.trim() : '', words: named ? wd.value.trim() : '' } }); if (t.to !== p.to || t.amount !== String(u) || t.months !== one.months) throw { say: S.pay.changed };
     const st = steps([ask && S.sub.step1, S.sub.step2, S.sub.sending].filter(Boolean)); let k = 0; busy = true; left.inert = true; held.inert = true; put(foot, st.o);
     try {
-      let permit = null; if (ask) { permit = { value: String(need), deadline, signature: await W.signTyped(one.w, one.from, { name: q.name, version: q.version, chainId: c.id, verifyingContract: checksum(c.usdc) }, 'Permit', PERMIT, { owner: checksum(one.from), spender: checksum(c.monthly), value: String(need), nonce: q.nonce, deadline: String(deadline) }) }; st.at(++k); }
-      const signature = await W.signTyped(one.w, one.from, domain(c), 'Terms', TERMS, { payer: checksum(one.from), to: p.to, amount: String(u), months: one.months, trigger: checksum(c.trigger), salt: String(BigInt(salt)), deadline: String(deadline) }); st.at(++k);
-      const r = await api('/subs', { method: 'POST', body: { root, work: work || null, project: project?.id, chain: c.id, payer: one.from, amount: String(u), months: one.months, salt, deadline, signature, permit, quiet: one.who === 'quiet', name: one.who === 'none' ? '' : nm.value.trim(), words: one.who === 'none' ? '' : wd.value.trim() } }); store.set('pay', { ...store.get('pay', {}), chain: c.id }); await landed(r.id);
+      let data = W.openOf(t);
+      /* 普通钱包签一次名就够；合约钱包签的名 USDC 未必认，改为发一笔授权 */
+      if (ask && await W.plain(c, one.from)) { const deadline = q.now + 3600, x = (await W.signTyped(one.w, one.from, { name: q.name, version: q.version, chainId: c.id, verifyingContract: checksum(c.usdc) }, 'Permit', PERMIT, { owner: checksum(one.from), spender: checksum(c.monthly), value: String(need), nonce: q.nonce, deadline: String(deadline) })).slice(2), v = parseInt(x.slice(128), 16); data = W.openPermitOf(t, { value: need, deadline, v: v < 27 ? v + 27 : v, r: x.slice(0, 64), s: x.slice(64, 128) }); }
+      else if (ask) { const r = await W.receipt(c, await W.send(one.w, c, one.from, c.usdc, W.approveOf(c.monthly, need)), () => host.isConnected); if (!r?.ok) throw { say: S.sub.failed }; }
+      if (ask) st.at(++k); const tx = await W.send(one.w, c, one.from, c.monthly, data); st.at(++k); store.set('pay', { ...store.get('pay', {}), chain: c.id }); await api('/subs/' + t.id, { method: 'PUT', body: { tx } }).catch(() => { });
+      const r = await W.receipt(c, tx, () => host.isConnected); if (r && !r.ok) { await api('/subs/' + t.id, { method: 'DELETE' }).catch(() => { }); throw { say: S.sub.failed }; } await landed(t.id);
     } catch (e) { busy = false; if (!host.isConnected) return toast(why(e), 4000); left.inert = false; held.inert = false; key(); balance(); throw e; }
   }
   async function landed(id) {
-    for (let i = 0; i < 90 && host.isConnected; i++) { const x = (await api('/subs').catch(() => ({ subs: [] }))).subs.find(x => x.id === id); if (x?.state === 'active' || x?.state === 'ended') return g.end('ok', project ? S.sub.doneProject(name) : S.sub.doneFor(name), el('p', { class: 'say' }, S.sub.thanks(usdc(x.amount), g.name), x.next && [el('br'), S.sub.next(day(x.next))]), el('div', { class: 'keys' }, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine))); if (i > 4 && !x) throw { say: S.sub.failed }; await new Promise(r => setTimeout(r, 1500)); }
+    for (let i = 0; i < 90 && host.isConnected; i++) { const x = (await api('/subs').catch(() => ({ subs: [] }))).subs.find(x => x.id === id); if (x?.state === 'active' || x?.state === 'ended') return g.end('ok', project ? S.sub.doneProject(name) : S.sub.doneFor(name), el('p', { class: 'say' }, S.sub.thanks(usdc(x.amount), g.name), x.next && [el('br'), S.sub.next(day(x.next))]), el('div', { class: 'keys' }, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine))); await new Promise(r => setTimeout(r, 1500)); }
   }
   paint();
 }
@@ -70,12 +75,12 @@ async function run(page, root, project) {
 export async function mySubs(host) {
   const list = el('div'); host.append(list); put(list, bones(2)); let gone = false;
   const draw = async () => { let l; try { l = (await api('/subs')).subs; } catch (e) { return put(list, empty(why(e), btn(S.retry, draw))); } if (!host.isConnected) return;
-    put(list, l.length ? el('div', { class: 'list' }, l.map(x => { const on = x.state === 'active' || x.state === 'opening', st = S.sub.st; return el('div', { class: 'person line sub' + (on ? '' : ' off') }, avatar({ name: x.name, avatar: x.author?.avatar, root: x.root }, 44), el('a', { href: x.project ? '/p/' + x.project.id : '/a/' + x.root }, el('b', {}, el('bdi', {}, x.project?.title || x.name || short(x.root))), el('small', {}, S.sub.per(usdc(x.amount)), x.project && [' · ', x.name || short(x.root)]), el('small', { class: ['short', 'revoked', 'unverified'].includes(x.reason) && x.state === 'active' ? 'warnline' : '' }, x.state === 'active' ? [st[x.reason === 'reader' ? '' : x.reason], S.sub.next(day(x.next))].filter(Boolean).join('，') : x.state === 'stopped' ? st['stop_' + x.reason] || st.stopped : st[x.state])),
+    put(list, l.length ? el('div', { class: 'list' }, l.map(x => { const on = x.state === 'active' || x.state === 'opening', st = S.sub.st; return el('div', { class: 'person line sub' + (on ? '' : ' off') }, avatar({ name: x.name, avatar: x.author?.avatar, root: x.root }, 44), el('a', { href: x.project ? '/p/' + x.project.id : '/a/' + x.root }, el('b', {}, el('bdi', {}, x.project?.title || x.name || short(x.root))), el('small', {}, S.sub.per(usdc(x.amount)), x.project && [' · ', x.name || short(x.root)]), el('small', { class: ['short', 'revoked'].includes(x.reason) && x.state === 'active' ? 'warnline' : '' }, x.state === 'active' ? [x.enough ? st.enough : st[x.reason], !x.reason && !x.enough && x.next && S.sub.next(day(Math.max(x.next, nowS())))].filter(Boolean).join('，') : x.state === 'stopped' ? st['stop_' + x.reason] || st.stopped : x.state === 'cancelled' && x.reason === 'author' ? st.author : st[x.state])),
       on ? btn(S.sub.cancel, () => cancel(x, draw), 'sm') : x.state === 'stopped' ? btn(S.sub.onChain, () => ending(x).then(draw), 'sm') : null, !on && x.author?.verified && (!x.project || x.project.open) && btn(S.sub.again, () => x.project ? subscribeProject(x.project.id) : subscribe(x.root), 'sm')); })) : empty(S.sub.none)); };
   await draw(); return live.on('sub', draw);
 }
 async function cancel(x, draw) { if (!await confirm({ title: S.sub.cancel, text: S.sub.cancelSay(x.project?.title || x.name || short(x.root)), yes: S.sub.cancel, danger: 1 })) return; try { await api('/subs/' + x.id, { method: 'DELETE' }); await draw(); toast(S.sub.stopped); } catch (e) { return toast(why(e), 4000); } await ending(x); draw(); }
-/* 站点这边已经不扣了；再由读者签一次名，合约里也作废 */
+/* 站点这边已经不让作者收了；再由读者自己发一笔，合约里也取消 */
 async function ending(x) {
-  try { const c = W.chainOf(x.chain), w = await pickWallet(), from = await W.connect(w); if (from !== x.payer) throw { say: S.pay.otherWallet(short(x.payer)) }; await W.useChain(w, c); const signature = await W.signTyped(w, from, domain(c), 'Cancel', [['id', 'bytes32']], { id: x.id }); await api(`/subs/${x.id}/cancel`, { method: 'POST', body: { signature } }); toast(S.sub.ended); } catch (e) { if (!e?.quiet) toast(why(e), 5000); }
+  try { const c = W.chainOf(x.chain), w = await pickWallet(), from = await W.connect(w); if (from !== x.payer) throw { say: S.pay.otherWallet(short(x.payer)) }; await W.useChain(w, c); toast(S.sub.sending, 6000); const r = await W.receipt(c, await W.send(w, c, from, c.monthly, W.cancelOf([x]))); if (!r?.ok) throw { say: S.w.failed }; toast(S.sub.ended); } catch (e) { if (!e?.quiet) toast(why(e), 5000); }
 }

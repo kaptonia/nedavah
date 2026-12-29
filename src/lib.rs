@@ -46,7 +46,6 @@ pub struct App {
     pub grants_hits: Mutex<std::collections::HashSet<String>>,
     pub limits: web::Limits,
     pub shop: shop::Kernel,
-    pub trigger: Option<monthly::Trigger>,
 }
 
 impl App {
@@ -65,7 +64,6 @@ impl App {
             grants_hits: Default::default(),
             limits: Default::default(),
             shop: shop::Kernel::new(&cfg)?,
-            trigger: cfg.trigger_key.as_deref().map(monthly::Trigger::load).transpose()?,
             cfg,
         }))
     }

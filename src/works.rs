@@ -357,7 +357,7 @@ pub async fn recheck(app: Arc<App>) {
 
 /// Title and line for a link preview.
 pub fn preview(app: &App, path: &str) -> (String, String) {
-    let site = ("nedavah".to_string(), "所有内容都免费看。你喜欢谁，就付给谁。".to_string());
+    let site = ("nedavah".to_string(), "订阅和支持自己喜欢的创作者，在这里与他们建立连接".to_string());
     if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), [b["authorName"].as_str(), b["line"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ")) }
     if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) { return (format!("{} · nedavah", p.title), identity::kept(app, &p.root).and_then(|a| a.0.name).unwrap_or(site.1)) }
     if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return (format!("{n} · nedavah"), site.1) } }

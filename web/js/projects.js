@@ -6,6 +6,7 @@ import { title, go } from './main.js';
 import { row, cover } from './home.js';
 import { crowd } from './backers.js';
 import { supportProject, keys } from './pay.js';
+import { owing } from './collect.js';
 import { subscribeProject, canSubscribe, priceInput, priceBox, priceIn } from './sub.js';
 import { report } from './report.js';
 import { chainOf, txLink } from './wallet.js';
@@ -29,10 +30,12 @@ export default async function (page, id) {
       p.works.length ? el('section', { class: 'sec' }, el('h2', {}, S.author.works), el('div', { class: 'list' }, p.works.map(w => row(w)))) : null,
       el('section', { class: 'sec' }, el('h2', {}, S.author.supporters), crowd(p.supporters, S.author.noNames)));
     const pay = p.mine && a.payout ? null : !p.open ? el('p', { class: 'note' }, S.proj.closed) : !a.payout ? el('p', { class: 'note' }, S.pay.noAddress) : [keys(p.price, () => supportProject(id), () => subscribeProject(id)), el('p', { class: 'hint' }, S.proj.goes(a.name || short(a.root)))];
-    put(side, el('section', { class: 'panel plain author' }, pay, el('a', { class: 'person byline', href: '/a/' + a.root }, avatar(a, 40), el('div', {}, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true), wears(a)), el('small', {}, S.proj.by)))), p.money && money(p.money));
+    put(side, el('section', { class: 'panel plain author' }, pay, el('a', { class: 'person byline', href: '/a/' + a.root }, avatar(a, 40), el('div', {}, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true), wears(a)), el('small', {}, S.proj.by)))), p.money && money(p.money), p.mine && !p.open && canSubscribe() && still());
   };
   await draw(); let t, topic; if (p?.root) { topic = live.topic('author:' + p.root); off.push(topic, live.on('author', d => { if (d.root === p.root) { clearTimeout(t); t = setTimeout(draw, 200); } })); } off.push(live.on('again', draw), onMe(draw)); return () => { clearTimeout(t); off.forEach(f => f()); };
 }
+/* 项目完成了，合约里的订阅还在：请作者去结束 */
+function still() { const e = el('div', { class: 'panel', hidden: true }); owing().then(v => { const n = v.chains.reduce((n, c) => n + c.still.length, 0); if (!n) return; e.hidden = false; put(e, el('p', { class: 'hint' }, S.take.still(n)), el('a', { class: 'btn sm', href: '/collect' }, S.take.endStill)); }).catch(() => { }); return e; }
 /* 收到的款项：只给作者自己看 */
 function money(m) {
   const line = x => { const c = chainOf(x.chain), l = c && txLink(c, x.tx), k = [el('span', {}, el('b', {}, x.name || el('span', { class: 'mono' }, short(x.payer))), el('small', {}, day(x.at), x.monthly && ' · ' + S.sub.key)), el('strong', {}, usdc(x.value))]; return el('li', {}, l ? el('a', { href: l, target: '_blank', rel: 'noopener noreferrer' }, k) : el('div', {}, k)); };

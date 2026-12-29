@@ -1,51 +1,45 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {Monthly, IERC20} from "../src/Monthly.sol";
 
 contract Coin {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
+    mapping(address => uint256) public nonces;
     uint8 public mode;
+    event Transfer(address indexed from, address indexed to, uint256 value);
     function set(uint8 m) external { mode = m; }
     function mint(address a, uint256 v) external { balanceOf[a] += v; }
     function approve(address s, uint256 v) external returns (bool) { allowance[msg.sender][s] = v; return true; }
+    function digest(address o, address s, uint256 v, uint256 d) public view returns (bytes32) { return keccak256(abi.encode(o, s, v, nonces[o], d, address(this), block.chainid)); }
+    function permit(address o, address s, uint256 v, uint256 d, uint8 vv, bytes32 r, bytes32 ss) external { require(block.timestamp <= d && ecrecover(digest(o, s, v, d), vv, r, ss) == o && o != address(0), "permit"); nonces[o]++; allowance[o][s] = v; }
     function transferFrom(address f, address t, uint256 v) external returns (bool) {
         if (mode == 1) return false;
-        allowance[f][msg.sender] -= v;
-        balanceOf[f] -= v;
-        balanceOf[t] += v;
-        return true;
+        allowance[f][msg.sender] -= v; balanceOf[f] -= v; balanceOf[t] += v; emit Transfer(f, t, v); return true;
     }
 }
-contract Wallet {
-    address immutable who;
-    constructor(address w) { who = w; }
-    function isValidSignature(bytes32 d, bytes calldata s) external view returns (bytes4) {
-        (bytes32 r, bytes32 ss) = abi.decode(s, (bytes32, bytes32));
-        return ecrecover(d, uint8(s[64]), r, ss) == who ? bytes4(0x1626ba7e) : bytes4(0);
-    }
-    function approve(Coin c, address s) external { c.approve(s, type(uint256).max); }
-}
-/// Answers everything, with too little or with the wrong thing.
-contract Mute { fallback() external {} }
 /// Tries to come back in while it is being paid from.
 contract Thief {
-    Monthly m; bytes32 id; bool public got;
-    function aim(Monthly m_, bytes32 id_) external { m = m_; id = id_; }
-    function transferFrom(address, address, uint256) external returns (bool) { if (address(m) != address(0)) try m.charge(id) { got = true; } catch {} return true; }
+    Monthly m; bytes32[] ids; uint256 public got; address author;
+    function aim(Monthly m_, bytes32 id) external { m = m_; ids.push(id); }
+    function go() external returns (uint256) { return m.charge(ids); }
+    function transferFrom(address, address, uint256) external returns (bool) { if (address(m) != address(0)) try m.charge(ids) returns (uint256 x) { got += x; } catch {} return true; }
 }
 
 contract MonthlyTest is Test {
     Coin c; Monthly m;
-    uint256 constant PK = 0xA11CE; address payer; address to = address(0xB0B); address trig = address(0x7719);
+    uint256 constant PK = 0xA11CE; address reader; address to = address(0xB0B);
     uint256 constant T0 = 1798434000; // 2026-12-28
-    function setUp() public { vm.warp(T0); c = new Coin(); m = new Monthly(IERC20(address(c))); payer = vm.addr(PK); c.mint(payer, 1e12); vm.prank(payer); c.approve(address(m), type(uint256).max); }
-
-    function terms(uint96 a, uint8 n) internal view returns (Monthly.Terms memory) { return Monthly.Terms(payer, to, a, n, trig, 1, block.timestamp + 1 hours); }
-    function sign(uint256 k, bytes32 what) internal view returns (bytes memory) { (uint8 v, bytes32 r, bytes32 s) = vm.sign(k, keccak256(abi.encodePacked("\x19\x01", m.separator(), what))); return abi.encodePacked(r, s, v); }
-    function start(uint96 a, uint8 n) internal returns (bytes32 id) { Monthly.Terms memory t = terms(a, n); bytes memory s = sign(PK, m.idOf(t)); vm.prank(trig); id = m.open(t, s); }
+    function setUp() public { vm.warp(T0); c = new Coin(); m = new Monthly(IERC20(address(c))); reader = vm.addr(PK); ready(reader); }
+    function ready(address a) internal { c.mint(a, 1e12); vm.prank(a); c.approve(address(m), type(uint256).max); }
+    function start(address who, uint256 salt, uint96 a, uint8 n) internal returns (bytes32) { vm.prank(who); return m.open(bytes32(salt), to, a, n); }
+    function start(uint96 a, uint8 n) internal returns (bytes32) { return start(reader, 1, a, n); }
+    function one(bytes32 id) internal pure returns (bytes32[] memory l) { l = new bytes32[](1); l[0] = id; }
+    function take(bytes32 id) internal returns (uint256) { vm.prank(to); return m.charge(one(id)); }
+    function end(bytes32 id) internal view returns (uint24 e) { (,,,, e,) = m.plans(id); }
+    function last(bytes32 id) internal view returns (uint24 l) { (,,, l,,) = m.plans(id); }
     function civil(uint256 y, uint256 mo, uint256 d) internal pure returns (uint256) { unchecked { uint256 yy = mo <= 2 ? y - 1 : y; uint256 yoe = yy % 400; uint256 doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1; return (yy / 400 * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 1 days; } }
 
     // ---- the calendar
@@ -63,79 +57,81 @@ contract MonthlyTest is Test {
 
     // ---- opening
 
-    function test_open_takes_the_first_month_wallet_to_wallet() public { bytes32 id = start(5e6, 12); assertEq(c.balanceOf(to), 5e6); assertEq(c.balanceOf(address(m)), 0); (address p, uint96 a, address t, uint24 last, uint24 end, uint40 at) = m.plans(id); assertEq(p, payer); assertEq(a, 5e6); assertEq(t, to); assertEq(last, 2026 * 12 + 11); assertEq(end, last + 11); assertEq(at, T0); }
-    function test_the_reader_can_open_alone() public { Monthly.Terms memory t = terms(5e6, 1); vm.prank(payer); m.open(t, ""); assertEq(c.balanceOf(to), 5e6); }
-    function test_nobody_else_opens() public { Monthly.Terms memory t = terms(5e6, 1); bytes memory s = sign(PK, m.idOf(t)); vm.prank(address(0xBAD)); vm.expectRevert(Monthly.NotAllowed.selector); m.open(t, s); }
-    function test_a_plan_opens_once_even_after_cancelling() public { Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); vm.startPrank(trig); bytes32 id = m.open(t, s); vm.expectRevert(Monthly.Used.selector); m.open(t, s); vm.stopPrank(); vm.prank(payer); m.cancel(id, ""); vm.prank(trig); vm.expectRevert(Monthly.Used.selector); m.open(t, s); }
-    function test_late_terms() public { Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); vm.warp(t.deadline + 1); vm.prank(trig); vm.expectRevert(Monthly.Late.selector); m.open(t, s); }
-    function test_bad_terms() public { for (uint256 i; i < 6; i++) { Monthly.Terms memory t = terms(5e6, 3); if (i == 0) t.to = address(0); if (i == 1) t.to = payer; if (i == 2) t.amount = 0; if (i == 3) t.months = 0; if (i == 4) t.months = 13; if (i == 5) t.trigger = address(0); vm.prank(payer); vm.expectRevert(Monthly.BadTerms.selector); m.open(t, ""); } }
-    /// Whatever one member of the terms becomes, the signature no longer holds.
-    function testFuzz_signature_covers_every_member(uint8 which, uint256 x) public {
-        Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); which = which % 5; x = bound(x, 1, type(uint64).max);
-        if (which == 0) t.to = address(uint160(uint256(keccak256(abi.encode(x))))); if (which == 1) { vm.assume(x != t.amount); t.amount = uint96(x); } if (which == 2) { x = bound(x, 1, 12); vm.assume(x != 3); t.months = uint8(x); } if (which == 3) { vm.assume(x != t.salt); t.salt = x; } if (which == 4) t.deadline += x;
-        vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.open(t, s);
-    }
-    function test_another_trigger_cannot_use_the_signature() public { Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); t.trigger = address(0xBAD); vm.prank(address(0xBAD)); vm.expectRevert(Monthly.Signature.selector); m.open(t, s); }
-    function test_not_on_another_chain_or_contract() public { Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); vm.chainId(999); vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.open(t, s); vm.chainId(31337); Monthly n = new Monthly(IERC20(address(c))); vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); n.open(t, s); }
-    function test_mirrored_and_malformed_signatures() public {
-        Monthly.Terms memory t = terms(5e6, 3); bytes32 d = keccak256(abi.encodePacked("\x19\x01", m.separator(), m.idOf(t))); (uint8 v, bytes32 r, bytes32 s) = vm.sign(PK, d);
-        bytes32 s2 = bytes32(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 - uint256(s)); bytes[5] memory bad = [abi.encodePacked(r, s2, v == 27 ? uint8(28) : uint8(27)), abi.encodePacked(r, s, v - 27), abi.encodePacked(r, s), bytes(""), new bytes(65)];
-        for (uint256 i; i < 5; i++) { vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.open(t, bad[i]); }
-        t.payer = address(0); vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.open(t, new bytes(65));
-    }
-    function test_contract_wallets() public {
-        Wallet w = new Wallet(payer); c.mint(address(w), 1e9); w.approve(c, address(m)); Monthly.Terms memory t = terms(5e6, 3); t.payer = address(w); bytes memory s = sign(PK, m.idOf(t)); vm.prank(trig); bytes32 id = m.open(t, s); assertEq(c.balanceOf(to), 5e6);
-        bytes32 what = keccak256(abi.encode(m.CANCEL(), id)); m.cancel(id, sign(PK, what)); (,,,, uint24 end,) = m.plans(id); assertEq(end, 0);
-        t.payer = address(new Mute()); s = sign(PK, m.idOf(t)); vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.open(t, s);
-    }
-    /// An ordinary key that has code too (EIP-7702) still signs as a key.
-    function test_a_key_with_code() public { vm.etch(payer, address(new Mute()).code); start(5e6, 3); assertEq(c.balanceOf(to), 5e6); }
+    function test_open_takes_the_first_month_wallet_to_wallet() public { bytes32 id = start(5e6, 12); assertEq(id, m.idOf(reader, bytes32(uint256(1)))); assertEq(c.balanceOf(to), 5e6); assertEq(c.balanceOf(address(m)), 0); (address p, uint96 a, address t, uint24 l, uint24 e, uint40 at) = m.plans(id); assertEq(p, reader); assertEq(a, 5e6); assertEq(t, to); assertEq(l, 2026 * 12 + 11); assertEq(e, l + 11); assertEq(at, T0); }
+    function test_a_plan_opens_once_even_after_cancelling() public { bytes32 id = start(5e6, 3); vm.prank(reader); vm.expectRevert(Monthly.Used.selector); m.open(bytes32(uint256(1)), to, 5e6, 3); vm.prank(reader); m.cancel(one(id)); vm.prank(reader); vm.expectRevert(Monthly.Used.selector); m.open(bytes32(uint256(1)), to, 5e6, 3); }
+    function test_nobody_takes_a_name_before_the_reader(address x) public { vm.assume(x != reader && x != to && x != address(0) && x != address(m) && x != address(c)); ready(x); start(x, 1, 1, 12); bytes32 id = start(5e6, 3); assertEq(id, m.idOf(reader, bytes32(uint256(1)))); assertEq(last(id), 2026 * 12 + 11); }
+    function test_bad_terms() public { address[5] memory t = [address(0), reader, to, to, to]; uint96[5] memory a = [uint96(1), 1, 0, 1, 1]; uint8[5] memory n = [3, 3, 3, 0, 13]; for (uint256 i; i < 5; i++) { vm.prank(reader); vm.expectRevert(Monthly.BadTerms.selector); m.open(0, t[i], a[i], n[i]); } }
+    function test_an_unpaid_first_month_opens_nothing() public { vm.prank(reader); c.approve(address(m), 0); vm.prank(reader); vm.expectRevert(); m.open(0, to, 5e6, 3); c.set(1); vm.prank(reader); vm.expectRevert(Monthly.Unpaid.selector); m.open(0, to, 5e6, 3); (address p,,,,,) = m.plans(m.idOf(reader, 0)); assertEq(p, address(0)); }
+    function permitted(uint256 value, uint256 until) internal returns (uint8 v, bytes32 r, bytes32 s) { vm.prank(reader); c.approve(address(m), 0); return vm.sign(PK, c.digest(reader, address(m), value, until)); }
+    function test_open_with_a_signed_permission() public { (uint8 v, bytes32 r, bytes32 s) = permitted(60e6, T0 + 1); vm.prank(reader); bytes32 id = m.openWithPermit(0, to, 5e6, 12, 60e6, T0 + 1, v, r, s); assertEq(c.allowance(reader, address(m)), 55e6); vm.warp(civil(2027, 1, 25)); assertEq(take(id), 5e6); }
+    /// Whoever hands the permission in first stops nothing.
+    function test_a_permission_already_handed_in() public { (uint8 v, bytes32 r, bytes32 s) = permitted(60e6, T0 + 1); vm.prank(address(0xBAD)); c.permit(reader, address(m), 60e6, T0 + 1, v, r, s); vm.prank(reader); m.openWithPermit(0, to, 5e6, 12, 60e6, T0 + 1, v, r, s); assertEq(c.balanceOf(to), 5e6); }
+    function test_a_bad_permission_opens_nothing() public { (uint8 v, bytes32 r, bytes32 s) = permitted(60e6, T0 + 1); vm.prank(reader); vm.expectRevert(); m.openWithPermit(0, to, 5e6, 12, 61e6, T0 + 1, v, r, s); }
 
-    // ---- charging
+    // ---- taking a month
 
     function test_a_year() public {
-        bytes32 id = start(5e6, 12); uint256 y = 2027;
-        for (uint256 k = 1; k <= 11; k++) { vm.warp(civil(y, k, 25) + 3 hours); vm.prank(trig); m.charge(id); assertEq(c.balanceOf(to), 5e6 * (k + 1)); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); }
-        vm.warp(civil(2027, 12, 25)); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id);
+        bytes32 id = start(5e6, 12);
+        for (uint256 k = 1; k <= 11; k++) { vm.warp(civil(2027, k, 25) + 3 hours); assertEq(take(id), 5e6); assertEq(c.balanceOf(to), 5e6 * (k + 1)); assertEq(take(id), 0); assertEq(c.balanceOf(to), 5e6 * (k + 1)); }
+        vm.warp(civil(2027, 12, 25)); assertEq(take(id), 0); assertEq(c.balanceOf(to), 60e6);
     }
-    function test_only_the_trigger(address x) public { bytes32 id = start(5e6, 12); vm.assume(x != trig); vm.warp(T0 + 30 days); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(id); }
-    function test_an_unknown_plan(bytes32 id) public { vm.prank(trig); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(id); vm.prank(address(0)); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); vm.expectRevert(Monthly.NotAllowed.selector); m.cancel(id, ""); }
-    function test_a_missed_month_is_gone() public { bytes32 id = start(5e6, 4); vm.warp(civil(2027, 3, 20)); vm.prank(trig); m.charge(id); assertEq(c.balanceOf(to), 10e6); vm.warp(civil(2027, 3, 31)); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); }
-    function test_two_months_do_not_meet() public { bytes32 id = start(5e6, 12); vm.warp(civil(2027, 1, 1)); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); vm.warp(T0 + 21 days - 1); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); vm.warp(T0 + 21 days); vm.prank(trig); m.charge(id); }
-    function test_a_payment_that_fails_leaves_the_month_open() public {
-        bytes32 id = start(5e6, 12); vm.warp(civil(2027, 1, 25)); vm.prank(payer); c.approve(address(m), 0); vm.prank(trig); vm.expectRevert(); m.charge(id); c.set(1); vm.prank(trig); vm.expectRevert(Monthly.Unpaid.selector); m.charge(id); c.set(0); vm.prank(payer); c.approve(address(m), 5e6); vm.prank(trig); m.charge(id); assertEq(c.balanceOf(to), 10e6);
+    function test_only_the_author(address x) public { bytes32 id = start(5e6, 12); vm.assume(x != to); vm.warp(T0 + 30 days); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(one(id)); assertEq(c.balanceOf(to), 5e6); }
+    function test_an_unknown_plan(bytes32 id) public { vm.prank(to); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(one(id)); vm.prank(reader); vm.expectRevert(Monthly.NotAllowed.selector); m.cancel(one(id)); }
+    function test_a_missed_month_is_gone() public { bytes32 id = start(5e6, 4); vm.warp(civil(2027, 3, 20)); assertEq(take(id), 5e6); assertEq(c.balanceOf(to), 10e6); vm.warp(civil(2027, 3, 31)); assertEq(take(id), 0); vm.warp(civil(2027, 4, 25)); assertEq(take(id), 0); }
+    function test_two_months_do_not_meet() public { bytes32 id = start(5e6, 12); vm.warp(civil(2027, 1, 1)); assertEq(take(id), 0); vm.warp(T0 + 21 days - 1); assertEq(take(id), 0); vm.warp(T0 + 21 days); assertEq(take(id), 5e6); }
+    /// Opened on any day of a month, the next month can be taken from its 22nd at the latest.
+    function test_the_22nd_reaches_everybody() public { for (uint256 mo = 1; mo <= 12; mo++) for (uint256 d = 1; d <= 28; d += 3) { vm.warp(civil(2027, mo, d) + 86399); bytes32 id = start(reader, 1000 + mo * 40 + d, 1, 2); (uint256 y, uint256 n) = mo == 12 ? (2028, uint256(1)) : (uint256(2027), mo + 1); vm.warp(civil(y, n, 22)); assertEq(take(id), 1); } }
+
+    function crowd(uint256 n) internal returns (bytes32[] memory l) { l = new bytes32[](n); for (uint256 i; i < n; i++) { address a = vm.addr(100 + i); ready(a); l[i] = start(a, 7, uint96(1e6 * (i + 1)), 12); } }
+    /// One who cannot pay, one who has ended it, one who stopped allowing it: the rest are taken.
+    function test_all_in_one_and_nobody_stops_the_rest() public {
+        bytes32[] memory l = crowd(6); uint256 before = c.balanceOf(to); vm.warp(civil(2027, 1, 25));
+        address poor = vm.addr(101); vm.startPrank(poor); c.approve(address(this), type(uint256).max); vm.stopPrank(); c.transferFrom(poor, address(0xDEAD), c.balanceOf(poor)); vm.prank(vm.addr(102)); c.approve(address(m), 0); vm.prank(vm.addr(103)); m.cancel(one(l[3]));
+        vm.expectEmit(address(m)); emit Monthly.Missed(l[1], 2027 * 12); vm.expectEmit(address(m)); emit Monthly.Missed(l[2], 2027 * 12); vm.prank(to); uint256 got = m.charge(l); assertEq(got, 1e6 + 5e6 + 6e6); assertEq(c.balanceOf(to) - before, got); assertEq(last(l[1]), 2026 * 12 + 11);
+        /* the money arrives later in the month */ c.mint(poor, 5e6); vm.prank(to); assertEq(m.charge(l), 2e6); vm.prank(to); assertEq(m.charge(l), 0);
     }
-    function test_coming_back_in_gets_nothing() public { Thief th = new Thief(); Monthly n = new Monthly(IERC20(address(th))); Monthly.Terms memory t = terms(5e6, 12); t.trigger = address(th); vm.prank(payer); bytes32 id = n.open(t, ""); th.aim(n, id); vm.warp(civil(2027, 1, 25)); vm.prank(address(th)); n.charge(id); assertFalse(th.got()); }
+    function test_the_same_one_named_twice() public { bytes32 id = start(5e6, 12); vm.warp(civil(2027, 1, 25)); bytes32[] memory l = new bytes32[](3); l[0] = l[1] = l[2] = id; vm.prank(to); assertEq(m.charge(l), 5e6); }
+    function test_somebody_elses_among_them_stops_it_all() public { bytes32 id = start(5e6, 12); vm.prank(reader); bytes32 other = m.open(bytes32(uint256(2)), address(0xCAFE), 5e6, 12); vm.warp(civil(2027, 1, 25)); bytes32[] memory l = new bytes32[](2); l[0] = id; l[1] = other; vm.prank(to); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(l); assertEq(last(id), 2026 * 12 + 11); }
+    /// A site finds the payment of a plan as the transfer just before its mark.
+    function test_the_mark_follows_its_transfer() public { bytes32[] memory l = crowd(2); vm.warp(civil(2027, 1, 25)); vm.recordLogs(); vm.prank(to); m.charge(l); Vm.Log[] memory g = vm.getRecordedLogs(); assertEq(g.length, 4); for (uint256 i; i < 2; i++) { assertEq(g[2 * i].emitter, address(c)); assertEq(g[2 * i + 1].topics[0], Monthly.Charged.selector); assertEq(g[2 * i + 1].topics[1], l[i]); assertEq(address(uint160(uint256(g[2 * i].topics[1]))), vm.addr(100 + i)); } }
+    function test_coming_back_in_gets_nothing() public { Thief th = new Thief(); Monthly n = new Monthly(IERC20(address(th))); vm.prank(reader); bytes32 id = n.open(0, address(th), 5e6, 12); th.aim(n, id); vm.warp(civil(2027, 1, 25)); assertEq(th.go(), 5e6); assertEq(th.got(), 0); }
+    function test_cost() public { bytes32[] memory l = crowd(100); vm.warp(civil(2027, 1, 25)); vm.cool(address(m)); vm.cool(address(c)); vm.prank(to); uint256 g = gasleft(); m.charge(l); g -= gasleft(); emit log_named_uint("gas for each of 100", g / 100); assertLt(g / 100, 60_000); }
 
-    // ---- cancelling
+    // ---- ending
 
-    function test_cancel_ends_it() public { bytes32 id = start(5e6, 12); vm.prank(payer); m.cancel(id, ""); vm.prank(payer); m.cancel(id, ""); vm.warp(civil(2027, 1, 25)); vm.prank(trig); vm.expectRevert(Monthly.NotNow.selector); m.charge(id); }
-    function test_cancel_by_signature() public { bytes32 id = start(5e6, 12); bytes32 what = keccak256(abi.encode(m.CANCEL(), id)); bytes memory bad = sign(0xBAD, what); bytes memory good = sign(PK, what); vm.expectRevert(Monthly.Signature.selector); m.cancel(id, bad); vm.prank(trig); vm.expectRevert(Monthly.Signature.selector); m.cancel(id, ""); vm.prank(address(0xCAFE)); m.cancel(id, good); (,,,, uint24 end,) = m.plans(id); assertEq(end, 0); }
-    /// The two things a reader signs cannot stand in for each other.
-    function test_terms_and_cancel_are_told_apart() public { Monthly.Terms memory t = terms(5e6, 3); bytes memory s = sign(PK, m.idOf(t)); vm.prank(trig); bytes32 id = m.open(t, s); vm.expectRevert(Monthly.Signature.selector); m.cancel(id, s); }
+    function test_the_reader_ends_it() public { bytes32 id = start(5e6, 12); vm.prank(reader); m.cancel(one(id)); vm.prank(reader); m.cancel(one(id)); vm.warp(civil(2027, 1, 25)); assertEq(take(id), 0); assertEq(end(id), 0); }
+    function test_the_author_ends_them() public { bytes32[] memory l = crowd(4); vm.prank(to); m.cancel(l); for (uint256 i; i < 4; i++) assertEq(end(l[i]), 0); vm.warp(civil(2027, 1, 25)); vm.prank(to); assertEq(m.charge(l), 0); }
+    function test_nobody_else_ends_it(address x) public { vm.assume(x != reader && x != to); bytes32 id = start(5e6, 12); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancel(one(id)); assertGt(end(id), 0); }
 
     // ---- whatever happens
 
-    /// Any run of visits by the trigger takes at most one payment a calendar month, none past the end.
+    /// Any run of visits takes at most one payment a calendar month, none past the end.
     function testFuzz_any_schedule(uint8 months, uint32[40] calldata gaps, uint96 amount) public {
         months = uint8(bound(months, 1, 12)); amount = uint96(bound(amount, 1, 1e10)); bytes32 id = start(amount, months); uint256 first = m.monthOf(block.timestamp); bool[400] memory taken; taken[0] = true; uint256 n = 1; uint256 lastAt = block.timestamp;
-        for (uint256 i; i < 40; i++) { vm.warp(block.timestamp + bound(gaps[i], 1, 40 days)); vm.prank(trig); try m.charge(id) { uint256 k = m.monthOf(block.timestamp) - first; assertLt(k, months); assertFalse(taken[k]); assertGe(block.timestamp - lastAt, 21 days); taken[k] = true; lastAt = block.timestamp; n++; } catch {} }
+        for (uint256 i; i < 40; i++) { vm.warp(block.timestamp + bound(gaps[i], 1, 40 days)); if (take(id) > 0) { uint256 k = m.monthOf(block.timestamp) - first; assertLt(k, months); assertFalse(taken[k]); assertGe(block.timestamp - lastAt, 21 days); taken[k] = true; lastAt = block.timestamp; n++; } }
         assertLe(n, months); assertEq(c.balanceOf(to), n * uint256(amount)); assertEq(c.balanceOf(address(m)), 0);
     }
 }
 
-/// Readers, authors, a hostile trigger and time, in any order.
+/// Readers, authors who come for whatever they like, empty wallets and time, in any order.
 contract Hand is Test {
-    Coin public c; Monthly public m; address public trig = address(0x7719); bytes32[] public ids; mapping(bytes32 => uint256) public most; mapping(bytes32 => uint256) public got; mapping(bytes32 => bool) public dead; mapping(address => uint256) public spent; uint256 public worst; uint256 salt;
-    constructor(Coin c_, Monthly m_) { c = c_; m = m_; for (uint256 i = 1; i < 5; i++) { address p = vm.addr(i); c.mint(p, 1e15); vm.prank(p); c.approve(address(m), type(uint256).max); } }
-    function begin(uint8 who, uint8 to, uint96 a, uint8 n) external { uint256 k = bound(who, 1, 4); a = uint96(bound(a, 1, 1e9)); n = uint8(bound(n, 1, 12)); Monthly.Terms memory t = Monthly.Terms(vm.addr(k), address(uint160(0xA000 + to % 3)), a, n, trig, ++salt, block.timestamp); (uint8 v, bytes32 r, bytes32 s) = vm.sign(k, keccak256(abi.encodePacked("\x19\x01", m.separator(), m.idOf(t)))); vm.prank(trig); bytes32 id = m.open(t, abi.encodePacked(r, s, v)); ids.push(id); most[id] = uint256(a) * n; got[id] = a; spent[t.payer] += a; }
-    function charge(uint256 i) external { if (ids.length == 0) return; bytes32 id = ids[i % ids.length]; (address p, uint96 a,,,,) = m.plans(id); vm.prank(trig); try m.charge(id) { if (dead[id]) worst = 1; got[id] += a; spent[p] += a; } catch {} }
-    function stop(uint256 i) external { if (ids.length == 0) return; bytes32 id = ids[i % ids.length]; (address p,,,,,) = m.plans(id); vm.prank(p); m.cancel(id, ""); dead[id] = true; }
+    Coin public c; Monthly public m; bytes32[] public ids; mapping(bytes32 => uint256) public most; mapping(bytes32 => uint256) public got; mapping(bytes32 => mapping(uint256 => uint256)) public inMonth; mapping(bytes32 => bool) public dead; mapping(address => uint256) public spent; mapping(address => uint256) public minted; uint256 public worst; uint256 salt;
+    constructor(Coin c_, Monthly m_) { c = c_; m = m_; for (uint256 i = 1; i < 5; i++) { address p = vm.addr(i); c.mint(p, 1e10); minted[p] = 1e10; vm.prank(p); c.approve(address(m), type(uint256).max); } }
+    function begin(uint8 who, uint8 to, uint96 a, uint8 n) external { address p = vm.addr(bound(who, 1, 4)); a = uint96(bound(a, 1, 1e9)); n = uint8(bound(n, 1, 12)); vm.prank(p); try m.open(bytes32(++salt), address(uint160(0xA000 + to % 3)), a, n) returns (bytes32 id) { ids.push(id); most[id] = uint256(a) * n; got[id] = a; inMonth[id][m.monthOf(block.timestamp)] = 1; spent[p] += a; } catch {} }
+    /// An author comes for all that are theirs, some twice.
+    function collect(uint8 to, uint8 twice) external {
+        address a = address(uint160(0xA000 + to % 3)); uint256 n; for (uint256 i; i < ids.length; i++) { (,, address t,,,) = m.plans(ids[i]); if (t == a) n++; } if (n == 0) return; bytes32[] memory l = new bytes32[](n + 1); uint256 k; uint24[] memory before = new uint24[](n + 1);
+        for (uint256 i; i < ids.length; i++) { (,, address t, uint24 last,,) = m.plans(ids[i]); if (t == a) { before[k] = last; l[k++] = ids[i]; } } l[n] = l[twice % n]; uint256 had = c.balanceOf(a); vm.prank(a); uint256 taken = m.charge(l); if (c.balanceOf(a) - had != taken) worst = 1; uint24 now_ = m.monthOf(block.timestamp);
+        for (uint256 i; i < n; i++) { (address p, uint96 v,, uint24 last,,) = m.plans(l[i]); if (last != before[i]) { if (dead[l[i]] || last != now_ || ++inMonth[l[i]][last] > 1) worst = 2; got[l[i]] += v; spent[p] += v; } }
+    }
+    function stop(uint256 i, bool author) external { if (ids.length == 0) return; bytes32[] memory l = new bytes32[](1); l[0] = ids[i % ids.length]; (address p,, address t,,,) = m.plans(l[0]); vm.prank(author ? t : p); m.cancel(l); dead[l[0]] = true; }
+    function fill(uint8 who, uint32 v) external { address p = vm.addr(bound(who, 1, 4)); c.mint(p, v); minted[p] += v; }
+    function allow(uint8 who, uint96 v) external { vm.prank(vm.addr(bound(who, 1, 4))); c.approve(address(m), v); }
     function wait_(uint32 s) external { vm.warp(block.timestamp + bound(s, 1, 45 days)); }
     function count() external view returns (uint256) { return ids.length; }
 }
 contract MonthlyInvariant is Test {
     Hand h; Coin c; Monthly m;
     function setUp() public { vm.warp(1798434000); c = new Coin(); m = new Monthly(IERC20(address(c))); h = new Hand(c, m); targetContract(address(h)); }
-    function invariant_never_more_than_agreed() public view { uint256 n = h.count(); uint256 all; for (uint256 i; i < n; i++) { bytes32 id = h.ids(i); assertLe(h.got(id), h.most(id)); all += h.got(id); } assertEq(c.balanceOf(address(m)), 0); assertEq(h.worst(), 0); uint256 paid; for (uint256 k; k < 3; k++) paid += c.balanceOf(address(uint160(0xA000 + k))); assertEq(paid, all); for (uint256 k = 1; k < 5; k++) assertEq(c.balanceOf(vm.addr(k)), 1e15 - h.spent(vm.addr(k))); }
+    function invariant_never_more_than_agreed() public view { uint256 n = h.count(); uint256 all; for (uint256 i; i < n; i++) { bytes32 id = h.ids(i); assertLe(h.got(id), h.most(id)); all += h.got(id); } assertEq(c.balanceOf(address(m)), 0); assertEq(h.worst(), 0); uint256 paid; for (uint256 k; k < 3; k++) paid += c.balanceOf(address(uint160(0xA000 + k))); assertEq(paid, all); for (uint256 k = 1; k < 5; k++) assertEq(c.balanceOf(vm.addr(k)), h.minted(vm.addr(k)) - h.spent(vm.addr(k))); }
 }

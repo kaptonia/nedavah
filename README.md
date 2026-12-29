@@ -43,14 +43,14 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/projects.rs`, `web/js/projects.js` | projects: some of an author's works under one purpose, and which payments were for it |
 | `src/backers.rs`, `web/js/backers.js` | who stands behind an author or a project, and behind whom an account stands |
 | `src/badges.rs`, `web/js/badges.js` | badges authors design and give to people who supported them |
-| `contracts/`, `src/monthly.rs`, `web/js/sub.js` | monthly support: the contract, what is asked before each charge, the reader's side |
+| `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the author's |
 | `src/grants.rs` | chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
 | `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
-A real deployment needs a `config.toml` with its chains and their nodes, a secret, the address of the default guild, and for monthly support the contract's address and a file with the trigger key; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+A real deployment needs a `config.toml` with its chains and their nodes, a secret, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
 
 ## License
 

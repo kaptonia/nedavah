@@ -170,12 +170,14 @@ pub async fn claim(State(app): S, Maybe(me): Maybe, Json(q): Json<Signed>) -> Ap
 /// A payment of a plan. The first carries the name its reader gave; each one for a project is
 /// entered in that project's books.
 pub struct Paid<'a> { pub plan: &'a str, pub chain: u64, pub root: &'a str, pub payer: &'a str, pub to: &'a str, pub work: Option<&'a str>, pub project: Option<&'a str>, pub account: &'a str, pub name: &'a str, pub words: &'a str, pub seen: &'a str }
-pub async fn from_plan(app: &App, p: Paid<'_>, tx: &str, first: bool) {
-    let Ok(Some(l)) = transfers(app, p.chain, tx).await else { return };
-    let Some(m) = l.into_iter().find(|m| m.from == p.payer && m.to == p.to) else { return };
+/// `mark` is where the contract said so: the payment is the last one before it between the two.
+pub async fn from_plan(app: &App, p: Paid<'_>, tx: &str, mark: i64, first: bool) -> anyhow::Result<()> {
+    let l = transfers(app, p.chain, tx).await?.ok_or_else(|| anyhow::anyhow!("no receipt for {tx}"))?;
+    let Some(m) = l.into_iter().filter(|m| m.from == p.payer && m.to == p.to && m.log < mark).max_by_key(|m| m.log) else { return Ok(()) };
     if p.project.is_some() { projects::signed(app, p.project, p.chain as i64, tx, m.log, &m.from, &m.value.to_string(), m.time) }
     if first && !p.name.is_empty() { let _ = app.db.run(|c| c.execute("INSERT OR IGNORE INTO supports(plan,project,seen,root,work,chain,tx,log_index,block,block_hash,time,payer,to_address,value,account,name,words,state,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'settling',?)", params![p.plan, p.project, p.seen, p.root, p.work, p.chain as i64, tx, m.log, m.block as i64, m.hash, m.time, p.payer, p.to, m.value.to_string(), p.account, p.name, p.words, now()])); }
     tell(app, p.root, p.work);
+    Ok(())
 }
 fn tell(app: &App, root: &str, work: Option<&str>) { app.bus.say(format!("author:{root}"), "author", json!({"root": root})); if let Some(w) = work { app.bus.say(format!("work:{w}"), "work", json!({"id": w})) } }
 
