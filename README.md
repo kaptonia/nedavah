@@ -38,6 +38,9 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/identity.rs`, `bindings.rs` | an author's identity from the chain, and the marker on each platform |
 | `src/resolve.rs`, `fetch.rs` | reading works and profiles from public pages |
 | `src/support.rs` | where to pay, read anew each time it is asked, and names on payments |
+| `src/projects.rs`, `web/js/projects.js` | projects: some of an author's works under one purpose, and which payments were for it |
+| `src/backers.rs`, `web/js/backers.js` | who stands behind an author or a project, and behind whom an account stands |
+| `src/badges.rs`, `web/js/badges.js` | badges authors design and give to people who supported them |
 | `contracts/`, `src/monthly.rs`, `web/js/sub.js` | monthly support: the contract, what is asked before each charge, the reader's side |
 | `src/grants.rs` | chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |

@@ -1,10 +1,11 @@
-import { el, put, add, api, icon, btn, S, why, toast, sheet, act, errLine, clearErr, field, bones, empty, avatar, tick, pname, handleOf, published, full, day, ago, left, short, copyKey, who, nameOf, linkOf, menu, rich, confirm, b64, checksum, nowS } from './util.js';
+import { el, put, add, api, icon, btn, S, why, toast, sheet, act, errLine, clearErr, field, bones, empty, avatar, tick, wears, pname, handleOf, published, full, day, ago, left, short, copyKey, who, nameOf, linkOf, menu, rich, confirm, b64, checksum, nowS } from './util.js';
 import { me, needLogin, needHandle, onMe, named } from './session.js';
 import { live } from './live.js';
 import { title, go } from './main.js';
 import { cover, row } from './home.js';
 import { support, supportKey } from './pay.js';
 import { report } from './report.js';
+import { inProject } from './projects.js';
 import * as rank from './rank.js';
 import { chainOf, txLink } from './wallet.js';
 
@@ -14,7 +15,7 @@ export default async function (page, id) {
   const draw = async () => { try { w = await api('/works/' + id); } catch (e) { return put(over, empty(why(e), e.status !== 404 && btn(S.retry, draw))); } paint(); };
   const paint = () => {
     if (w.hidden) { put(side); put(talk); return put(over, empty(w.hidden === 'unverified' ? S.work.lapsed : S.work.hidden(S.rule[w.hidden]))); } title(w.title);
-    /* 讨论那一块不跟着重画：有人正在里面写字 */ put(over, head(w), history(w, draw), chainOfGrants(w, draw), w.derived.length ? made(w) : null); put(side, author(w, draw), w.supporters.length ? el('div', { class: 'panel' }, el('h3', {}, S.work.supporters), names(w.supporters)) : null);
+    /* 讨论那一块不跟着重画：有人正在里面写字 */ put(over, el('div', { class: 'headset' }, head(w), inProject(w.projects)), history(w, draw), chainOfGrants(w, draw), w.derived.length ? made(w) : null); put(side, author(w, draw), w.supporters.length ? el('div', { class: 'panel' }, el('h3', {}, S.work.supporters), names(w.supporters)) : null);
     clearTimeout(timer); const n = w.grant?.next; if (n) timer = setTimeout(draw, Math.min(2 ** 31 - 1, Math.max(1000, n * 1000 - Date.now() + 1500)));
   };
   await draw(); if (w && !w.hidden) { rank.seen.add(w); off.push(comments(talk, w)); }
@@ -32,13 +33,13 @@ function head(w) {
 function author(w, draw) {
   const p = el('section', { class: 'panel author' });
   if (w.author) {
-    const a = w.author, b = w.binding; put(p, el('a', { class: 'person', href: '/a/' + a.root }, avatar(a, 52), el('div', {}, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true)), el('small', {}, handleOf(b), ' · ', pname(b.platform)))),
+    const a = w.author, b = w.binding; put(p, el('div', { class: 'person' }, avatar(a, 52), el('a', { href: '/a/' + a.root }, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true), wears(a)), el('small', {}, handleOf(b), ' · ', pname(b.platform)))),
       a.moved ? el('p', { class: 'note' }, S.author.moved, ' ', el('a', { href: '/a/' + a.moved }, short(a.moved))) : w.mine && a.payout ? null : supportKey(a, w), proof(b, a.root)); return p;
   }
   return p;
 }
 export const proof = (b, root) => el('details', { class: 'proof' }, el('summary', {}, icon('seal', 16), S.bind.ok, el('small', {}, b.unread ? S.bind.unread(ago(b.checked)) : S.bind.checked(ago(b.checked))), icon('down', 15)), el('ol', {}, el('li', {}, S.bind.half1, el('span', { class: 'mono' }, short(root)), copyKey(root)), el('li', {}, S.bind.half2, ' ', el('a', { href: b.evidence, target: '_blank', rel: 'noopener noreferrer' }, S.bind.see, icon('out', 14)))), el('p', { class: 'hint' }, S.bind.look, ' ', el('span', { class: 'mono' }, 'zikaron:' + short(root))));
-export const names = l => el('ul', { class: 'names' }, l.map(s => el('li', {}, s.by ? el('a', { href: linkOf(s.by) }, avatar(s.by, 30)) : avatar({ name: s.name }, 30), el('div', {}, el('b', {}, el('bdi', {}, s.name), s.by?.verified?.length ? tick(true) : null), s.words && el('p', {}, s.words), el('small', {}, day(s.at), s.settled ? '' : ' · ' + S.pay.settling, s.monthly && el('span', { class: 'tag' }, S.sub.tag))), s.mine && el('button', { type: 'button', class: 'iconbtn sm', 'aria-label': S.pay.unname, title: S.pay.unname, onclick: async () => { if (await confirm({ title: S.pay.unname, text: S.pay.unnameSay, yes: S.pay.unname })) { try { await api('/supports/' + s.id, { method: 'DELETE' }); toast(S.done2); } catch (e) { toast(why(e)); } } } }, icon('x', 15)))));
+export const names = l => el('ul', { class: 'names' }, l.map(s => el('li', {}, s.by ? el('a', { href: linkOf(s.by) }, avatar(s.by, 30)) : avatar({ name: s.name }, 30), el('div', {}, el('b', {}, el('bdi', {}, s.name), s.by?.verified?.length ? tick(true) : null, wears(s.by)), s.words && el('p', {}, s.words), el('small', {}, day(s.at), s.settled ? '' : ' · ' + S.pay.settling, s.monthly && el('span', { class: 'tag' }, S.sub.tag), s.quiet && el('span', { class: 'tag' }, S.pay.quietTag))), s.mine && el('button', { type: 'button', class: 'iconbtn sm', 'aria-label': S.pay.unname, title: S.pay.unname, onclick: async () => { if (await confirm({ title: S.pay.unname, text: S.pay.unnameSay, yes: S.pay.unname })) { try { await api('/supports/' + s.id, { method: 'DELETE' }); toast(S.done2); } catch (e) { toast(why(e)); } } } }, icon('x', 15)))));
 
 /* 来历：平台时间、链上登记、同一作品的别处，按时间排成一条 */
 function history(w, draw) {

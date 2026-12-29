@@ -4,15 +4,18 @@ import { me, conf, load, onMe, openLogin, signOut, isAdmin } from './session.js'
 import { live } from './live.js';
 import { MARK } from './mark.js';
 if (conf.sample) await import('./sample.js');
+/* 同一份文件里的另一页 */
+const part = async (f, k) => ({ default: (await import(f))[k] });
 const routes = [
-  [/^\/$/, () => import('./home.js')], [/^\/w\/([0-9a-f]{16})$/, () => import('./work.js')], [/^\/a\/(0x[0-9a-f]{40})(?:\/(works|supporters|shop|rooms))?$/, () => import('./author.js')], [/^\/a\/(0x[0-9a-f]{40})\/support$/, () => import('./pay.js')], [/^\/a\/(0x[0-9a-f]{40})\/subscribe$/, () => import('./sub.js')], [/^\/a\/(0x[0-9a-f]{40})\/shop\/([\w.-]+)$/, () => import('./item.js')],
+  [/^\/$/, () => import('./home.js')], [/^\/w\/([0-9a-f]{16})$/, () => import('./work.js')], [/^\/a\/(0x[0-9a-f]{40})(?:\/(works|projects|supporters|shop|rooms))?$/, () => import('./author.js')], [/^\/a\/(0x[0-9a-f]{40})\/support$/, () => import('./pay.js')], [/^\/a\/(0x[0-9a-f]{40})\/subscribe$/, () => import('./sub.js')], [/^\/a\/(0x[0-9a-f]{40})\/shop\/([\w.-]+)$/, () => import('./item.js')],
+  [/^\/p\/([0-9a-f]{16})$/, () => import('./projects.js')], [/^\/p\/new$/, () => part('./projects.js', 'form')], [/^\/p\/([0-9a-f]{16})\/edit$/, () => part('./projects.js', 'form')], [/^\/p\/([0-9a-f]{16})\/support$/, () => part('./pay.js', 'forProject')], [/^\/p\/([0-9a-f]{16})\/subscribe$/, () => part('./sub.js', 'forProject')], [/^\/badges$/, () => import('./badges.js')], [/^\/badges\/new$/, () => part('./badges.js', 'form')], [/^\/badges\/([0-9a-f]{16})\/edit$/, () => part('./badges.js', 'form')], [/^\/badges\/([0-9a-f]{16})$/, () => part('./badges.js', 'giving')],
   [/^\/@([A-Za-z0-9_]{3,42})$/, () => import('./person.js')], [/^\/messages(?:\/([0-9a-f]{20}))?$/, () => import('./chat.js')], [/^\/join\/([0-9a-f]{20})$/, () => import('./join.js')], [/^\/notices$/, () => import('./notices.js')], [/^\/me(?:\/(\w+))?$/, () => import('./me.js')],
   [/^\/become$/, () => import('./become.js')], [/^\/sell(?:\/(\w+))?$/, () => import('./sell.js')], [/^\/orders(?:\/(\d+)\/(0x[0-9a-f]{40}))?$/, () => import('./orders.js')], [/^\/about$/, () => import('./about.js')], [/^\/house$/, () => import('./house.js')], [/^\/stage$/, () => import('./stage.js')]
 ];
 const app = $('#app'), host = el('main', { id: 'main', tabindex: '-1' }), head = el('header', { class: 'top' }), bar = el('nav', { class: 'tabbar', 'aria-label': S.nav.label }), foot = el('footer', { class: 'foot' });
 app.append(el('a', { class: 'skip', href: '#main' }, S.nav.skip), head, host, foot, bar);
 export const counts = { chat: 0, notices: 0 };
-const tab = () => { const p = location.pathname; return p === '/' ? 'home' : p.startsWith('/messages') ? 'chat' : p === '/notices' ? 'bell' : p.startsWith('/me') || p === '/become' || p.startsWith('/sell') || p.startsWith('/orders') ? 'me' : ''; };
+const tab = () => { const p = location.pathname; return p === '/' ? 'home' : p.startsWith('/messages') ? 'chat' : p === '/notices' ? 'bell' : p.startsWith('/me') || p === '/become' || p.startsWith('/badges') || p.startsWith('/sell') || p.startsWith('/orders') ? 'me' : ''; };
 const brand = () => { const a = el('a', { class: 'brand', href: '/', 'aria-label': 'nedavah' }); a.innerHTML = MARK; return a; };
 function chrome() {
   const t = tab(), n = (k, href, ic, text, c) => el('a', { href, class: t === k ? 'on' : '', 'aria-current': t === k ? 'page' : null }, el('span', { class: 'ico' }, icon(ic, 22), c > 0 && el('em', {}, c > 99 ? '99+' : c)), el('span', {}, text));

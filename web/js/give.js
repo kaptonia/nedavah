@@ -2,14 +2,14 @@
 import { el, put, api, icon, btn, S, why, store, usdc, grouped, copyKey, avatar, empty, short, bones } from './util.js';
 import { title } from './main.js';
 import * as W from './wallet.js';
-export const NO = { moved: () => S.author.moved, unverified: () => S.pay.unverified, 'no-address': () => S.pay.noAddress, enough: () => S.pay.enough + S.pay.enoughSub };
+export const NO = { moved: () => S.author.moved, unverified: () => S.pay.unverified, 'no-address': () => S.pay.noAddress, enough: () => S.pay.enough + S.pay.enoughSub, closed: () => S.proj.closed };
 export const line = (k, v, c) => el('div', { class: c }, el('dt', {}, k), el('dd', {}, v));
 export const part = (t, ...k) => el('section', {}, el('h2', {}, t), k);
 /* 打开一页：读作者与收款地址，读不到或不能付就说明原因。返回空即已经说完了 */
-export async function open(page, root, heading, lede) {
-  const work = new URLSearchParams(location.search).get('work'), host = el('div', { class: 'wrap subpage' }), get = () => api(`/authors/${root}/pay` + (work ? '?work=' + encodeURIComponent(work) : '')), home = work ? '/w/' + work : '/a/' + root; put(page, host); put(host, bones(3)); let a, p;
+export async function open(page, root, heading, lede, project) {
+  const work = new URLSearchParams(location.search).get('work'), host = el('div', { class: 'wrap subpage' }), get = () => api(`/authors/${root}/pay` + (project ? '?project=' + project.id : work ? '?work=' + encodeURIComponent(work) : '')), home = project ? '/p/' + project.id : work ? '/w/' + work : '/a/' + root; put(page, host); put(host, bones(3)); let a, p;
   try { [a, p] = await Promise.all([api('/authors/' + root), get()]); } catch (e) { put(host, empty(e.status === 404 ? S.author.none : why(e), el('a', { class: 'btn', href: '/' }, S.nav.home))); return; }
-  const name = a.name || short(root), toHome = c => el('a', { class: 'btn' + (c ? ' ' + c : ''), href: home }, work ? S.pay.toWork : S.pay.toAuthor); title(heading(name));
+  const name = a.name || short(root), toHome = c => el('a', { class: 'btn' + (c ? ' ' + c : ''), href: home }, project ? S.proj.back : work ? S.pay.toWork : S.pay.toAuthor); title(heading(name));
   const top = el('header', { class: 'subtop' }, el('a', { class: 'iconbtn', href: home, 'aria-label': S.back }, icon('back')), avatar(a, 52), el('div', {}, el('h1', {}, heading(name)), el('p', { class: 'hint' }, lede)));
   const stop = (t, ...k) => put(host, top, el('div', { class: 'subend' }, el('p', { class: 'say' }, t), el('div', { class: 'keys' }, k)));
   const no = q => stop(NO[q.no]?.(), toHome(), q.no === 'moved' && q.to && el('a', { class: 'btn primary', href: '/a/' + q.to }, S.pay.newHome));

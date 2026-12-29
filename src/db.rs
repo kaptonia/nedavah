@@ -43,7 +43,7 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts(
   address TEXT PRIMARY KEY, kind TEXT NOT NULL, handle TEXT UNIQUE, handle_at INTEGER, name TEXT NOT NULL DEFAULT '',
   bio TEXT NOT NULL DEFAULT '', avatar TEXT, dm TEXT NOT NULL DEFAULT 'all', receipts INTEGER NOT NULL DEFAULT 1,
-  supports_shown INTEGER NOT NULL DEFAULT 1, suspended INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  supports_shown INTEGER NOT NULL DEFAULT 1, wears TEXT, suspended INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS old_handles(handle TEXT PRIMARY KEY, address TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL, message TEXT NOT NULL, data TEXT, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
@@ -84,14 +84,30 @@ CREATE TABLE IF NOT EXISTS grant_watch(entry TEXT NOT NULL, work TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS supports(
   id INTEGER PRIMARY KEY AUTOINCREMENT, root TEXT NOT NULL, work TEXT, chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, block INTEGER NOT NULL,
   block_hash TEXT NOT NULL, time INTEGER NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, account TEXT, name TEXT NOT NULL, words TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(chain,tx,log_index));
+  project TEXT, plan TEXT, seen TEXT NOT NULL DEFAULT 'public', state TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(chain,tx,log_index));
 CREATE INDEX IF NOT EXISTS supports_root ON supports(root, id);
 -- Monthly support: the plan on the chain, and what this site knows beside it.
 CREATE TABLE IF NOT EXISTS subs(
-  id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, name TEXT NOT NULL, words TEXT NOT NULL,
+  id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, project TEXT, name TEXT NOT NULL, words TEXT NOT NULL, seen TEXT NOT NULL DEFAULT 'public',
   state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, end_month INTEGER NOT NULL, last_month INTEGER NOT NULL, next_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS subs_due ON subs(state, next_at);
 CREATE INDEX IF NOT EXISTS subs_account ON subs(account);
+-- The months a subscription was paid for, counted from year 0.
+CREATE TABLE IF NOT EXISTS charges(sub TEXT NOT NULL, month INTEGER NOT NULL, tx TEXT NOT NULL, PRIMARY KEY(sub,month));
+CREATE INDEX IF NOT EXISTS supports_project ON supports(project);
+CREATE INDEX IF NOT EXISTS supports_account ON supports(account);
+-- A project: some of an author's works under one purpose.
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, purpose TEXT NOT NULL, cover TEXT, works TEXT NOT NULL, open INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
+CREATE INDEX IF NOT EXISTS projects_root ON projects(root);
+-- What a page said a coming payment is for, and the payments that were for a project.
+CREATE TABLE IF NOT EXISTS meant(id TEXT PRIMARY KEY, project TEXT NOT NULL, chain INTEGER NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, payer TEXT, nots TEXT NOT NULL, next INTEGER NOT NULL, after INTEGER NOT NULL, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS paid(chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, project TEXT NOT NULL, payer TEXT NOT NULL, value TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(chain,tx,log_index));
+CREATE INDEX IF NOT EXISTS paid_project ON paid(project);
+-- Badges an author made, and who was given which.
+CREATE TABLE IF NOT EXISTS badges(id TEXT PRIMARY KEY, root TEXT NOT NULL, name TEXT NOT NULL, words TEXT NOT NULL, pic TEXT, glyph TEXT NOT NULL, tone INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
+CREATE INDEX IF NOT EXISTS badges_root ON badges(root);
+CREATE TABLE IF NOT EXISTS given(badge TEXT NOT NULL, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(badge,account));
+CREATE INDEX IF NOT EXISTS given_account ON given(account);
 CREATE TABLE IF NOT EXISTS enough(root TEXT PRIMARY KEY, month TEXT NOT NULL, at INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY AUTOINCREMENT, work TEXT NOT NULL, account TEXT NOT NULL, body TEXT NOT NULL, reply_to INTEGER, at INTEGER NOT NULL, gone TEXT);

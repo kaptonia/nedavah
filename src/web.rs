@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, chat, comments, grants, moderation, monthly, shop, support, works, App};
+use crate::{accounts, badges, chat, comments, grants, moderation, monthly, projects, shop, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -124,7 +124,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/me/handle", put(accounts::handle))
         .route("/me/avatar", post(accounts::avatar).delete(accounts::no_avatar))
         .route("/me/notices", get(accounts::notices).post(accounts::notices_read))
-        .route("/me/lists", get(accounts::lists))
+        .route("/me/lists", get(accounts::lists)).route("/me/supports", get(accounts::stands))
         .route("/me/follows/{target}", put(accounts::follow).delete(accounts::unfollow))
         .route("/me/saves/{work}", put(accounts::keep).delete(accounts::unkeep))
         .route("/me/blocks/{who}", put(accounts::block).delete(accounts::unblock))
@@ -148,6 +148,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/authors/{root}/enough", put(support::enough).delete(support::more))
         .route("/supports/challenge", post(support::challenge)).route("/supports", post(support::claim))
         .route("/supports/{id}", delete(support::hide))
+        .route("/projects", post(projects::make)).route("/projects/cover", post(projects::cover).layer(DefaultBodyLimit::max(9 << 20)))
+        .route("/projects/{id}", get(projects::show).put(projects::edit).delete(projects::withdraw)).route("/projects/{id}/open", put(projects::turn))
+        .route("/projects/{id}/meant", post(projects::meant)).route("/meant/{key}", put(projects::told).delete(projects::unmeant))
+        .route("/badges", get(badges::list).post(badges::make)).route("/badges/picture", post(badges::picture))
+        .route("/badges/{id}", put(badges::edit).delete(badges::drop)).route("/badges/{id}/people", get(badges::people).post(badges::give)).route("/badges/{id}/people/{who}", delete(badges::back))
+        .route("/me/badges", get(badges::given)).route("/me/badges/{id}", put(badges::answer)).route("/me/wears", put(badges::wear))
         .route("/keys", get(chat::keys).post(chat::set_key))
         .route("/talks", get(chat::list).post(chat::create))
         .route("/talks/public", get(chat::public))

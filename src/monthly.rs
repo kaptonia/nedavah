@@ -8,14 +8,14 @@ use crate::db::now;
 use crate::error::{self as err, Api, ApiError};
 use crate::resolve::clean;
 use crate::web::{limit, Me, S};
-use crate::{bindings, identity, support, works, App, ChainCtx};
+use crate::{bindings, identity, projects, support, works, App, ChainCtx};
 use akhuzan_market::crypto::{hex_decode, hex_encode};
 use akhuzan_market::eth::{address_bytes, keccak256, key_address, parse_address};
 use anyhow::{anyhow, bail, Result};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use k256::ecdsa::SigningKey;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -52,7 +52,7 @@ fn civil(t: i64) -> (i64, i64, i64) {
     let m = (mp + 2) % 12;
     (yoe + era * 400 + i64::from(m < 2), m, doy - (153 * mp + 2) / 5 + 1)
 }
-fn month_of(t: i64) -> i64 { let (y, m, _) = civil(t); y * 12 + m }
+pub fn month_of(t: i64) -> i64 { let (y, m, _) = civil(t); y * 12 + m }
 fn start_of(month: i64) -> i64 {
     let (y, m) = (month.div_euclid(12), month.rem_euclid(12));
     let y = if m < 2 { y - 1 } else { y };
@@ -129,17 +129,19 @@ async fn settled(c: &ChainCtx, tx: &str, secs: u64) -> Option<bool> { for _ in 0
 
 /// `opening` sent, `active`, `stopped` the site takes no more though the plan may stand on chain,
 /// `cancelled` ended on chain, `ended` ran its months, `failed` never opened.
-struct Sub { id: String, chain: u64, root: String, payer: String, to: String, amount: String, account: String, work: Option<String>, name: String, words: String, state: String, reason: Option<String>, began: i64, end: i64, last: i64, next: i64, tries: i64, tx: String }
-const COLS: &str = "id,chain,root,payer,to_address,amount,account,work,name,words,state,reason,began,end_month,last_month,next_at,tries,tx";
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, chain: r.get::<_, i64>(1)? as u64, root: r.get(2)?, payer: r.get(3)?, to: r.get(4)?, amount: r.get(5)?, account: r.get(6)?, work: r.get(7)?, name: r.get(8)?, words: r.get(9)?, state: r.get(10)?, reason: r.get(11)?, began: r.get(12)?, end: r.get(13)?, last: r.get(14)?, next: r.get(15)?, tries: r.get(16)?, tx: r.get(17)? }) }
+struct Sub { id: String, chain: u64, root: String, payer: String, to: String, amount: String, account: String, work: Option<String>, name: String, words: String, seen: String, project: Option<String>, state: String, reason: Option<String>, began: i64, end: i64, last: i64, next: i64, tries: i64, tx: String }
+const COLS: &str = "id,chain,root,payer,to_address,amount,account,work,name,words,state,reason,began,end_month,last_month,next_at,tries,tx,seen,project";
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, chain: r.get::<_, i64>(1)? as u64, root: r.get(2)?, payer: r.get(3)?, to: r.get(4)?, amount: r.get(5)?, account: r.get(6)?, work: r.get(7)?, name: r.get(8)?, words: r.get(9)?, state: r.get(10)?, reason: r.get(11)?, began: r.get(12)?, end: r.get(13)?, last: r.get(14)?, next: r.get(15)?, tries: r.get(16)?, tx: r.get(17)?, seen: r.get(18)?, project: r.get(19)? }) }
 fn get(app: &App, wh: &str, p: impl rusqlite::Params) -> Vec<Sub> { app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM subs WHERE {wh}"))?; let r = s.query_map(p, row)?.collect(); r }).unwrap_or_default() }
 fn put(app: &App, s: &Sub, state: &str, reason: Option<&str>) {
     let _ = app.db.run(|c| c.execute("UPDATE subs SET state=?, reason=? WHERE id=?", params![state, reason, s.id]));
     app.bus.me(&s.account, "sub", json!({"id": s.id, "root": s.root}));
 }
-fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "name": identity::kept(app, &s.root).and_then(|a| a.0.name), "state": what, "amount": s.amount})) }
-/// Whether a named supporter supports every month.
-pub fn stands(app: &App, root: &str, payer: &str) -> bool { app.db.run(|c| c.query_row("SELECT 1 FROM subs WHERE root=? AND payer=? AND state='active'", [root, payer], |_| Ok(())).optional()).ok().flatten().is_some() }
+fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "name": s.project.as_deref().and_then(|p| projects::title(app, p)).or_else(|| identity::kept(app, &s.root).and_then(|a| a.0.name)), "state": what, "amount": s.amount})) }
+/// A project that is done takes no more: its subscriptions stop at once.
+pub fn closed(app: &App, project: &str) { for s in get(app, "project=? AND state IN ('active','opening')", [project]) { put(app, &s, "stopped", Some("closed")); say(app, &s, "closed") } }
+fn paid(s: &Sub) -> support::Paid<'_> { support::Paid { plan: &s.id, chain: s.chain, root: &s.root, payer: &s.payer, to: &s.to, work: s.work.as_deref(), project: s.project.as_deref(), account: &s.account, name: &s.name, words: &s.words, seen: &s.seen } }
+fn took(app: &App, s: &Sub, month: i64, tx: &str) { let _ = app.db.run(|c| c.execute("INSERT OR IGNORE INTO charges VALUES(?,?,?)", params![s.id, month, tx])); }
 
 // ---------- beginning
 
@@ -164,7 +166,7 @@ fn owed(app: &App, chain: u64, payer: &str) -> u128 {
     get(app, "chain=? AND payer=? AND state IN ('active','opening')", params![chain as i64, payer]).iter().map(|s| s.amount.parse::<u128>().unwrap_or(0) * (s.end - s.last.max(m - 1)).max(0) as u128).sum()
 }
 #[derive(Deserialize)]
-pub struct Begin { root: String, #[serde(default)] work: Option<String>, chain: u64, payer: String, amount: String, months: i64, salt: String, deadline: i64, signature: String, permit: Option<Permit>, #[serde(default)] name: String, #[serde(default)] words: String }
+pub struct Begin { root: String, #[serde(default)] work: Option<String>, #[serde(default)] project: Option<String>, chain: u64, payer: String, amount: String, months: i64, salt: String, deadline: i64, signature: String, permit: Option<Permit>, #[serde(default)] name: String, #[serde(default)] words: String, #[serde(default)] quiet: bool }
 #[derive(Deserialize)]
 pub struct Permit { value: String, deadline: i64, signature: String }
 /// A wallet writes the last byte as 0 or 1, or 27 or 28; the contracts take the latter.
@@ -179,10 +181,10 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     if !(LEAST..=1_000_000_000_000).contains(&amount) || !(1..=12).contains(&q.months) { return Err(err::form("amount")) }
     let salt = q.salt.trim_start_matches("0x").to_lowercase();
     if salt.len() != 64 || hex_decode(&salt).is_none() || q.deadline < now() || q.deadline > now() + 7200 { return Err(err::form("terms")) }
-    let author = match support::payable(&app, &root, q.work.as_deref()).await? { Ok((a, _)) => a, Err(v) => return Err(ApiError::new(409, "E_NOT_NOW", v["no"].as_str().unwrap_or(""))) };
+    let author = match support::payable(&app, &root, q.work.as_deref(), q.project.as_deref()).await? { Ok((a, _)) => a, Err(v) => return Err(ApiError::new(409, "E_NOT_NOW", v["no"].as_str().unwrap_or(""))) };
     let to = author.payout.as_ref().map(|p| p.address.clone()).ok_or_else(|| err::missing("address"))?;
     if to == payer { return Err(err::form("yourself")) }
-    if !get(&app, "root=? AND payer=? AND state IN ('active','opening')", [&root, &payer]).is_empty() { return Err(err::coded(409, "E_SUBSCRIBED")) }
+    if !get(&app, "root=? AND payer=? AND project IS ? AND state IN ('active','opening')", params![root, payer, q.project]).is_empty() { return Err(err::coded(409, "E_SUBSCRIBED")) }
     let t = Terms { payer: payer.clone(), to: to.clone(), amount, months: q.months, trigger: k.address.clone(), salt, deadline: q.deadline };
     let open = t.open(&sig(&q.signature)?);
     let read = |d: String| async move { c.rpc.eth_call(&c.cfg.usdc, &d).await.map(|h| num(&h)).map_err(|e| err::unread(e.to_string())) };
@@ -199,9 +201,9 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     let tx = send(&app, c, at, &open).await.map_err(|e| sent(e, "E_SIGNATURE"))?;
     let (n, id) = (now(), t.id());
     let m = month_of(n);
-    let work = q.work.filter(|w| works::author_of(&app, w).as_deref() == Some(&root));
-    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,end_month,last_month,next_at,tries,tx) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?,0,?)",
-        params![id, q.chain as i64, root, payer, to, amount.to_string(), a, work, clean(&q.name, 30), clean(&q.words, 140), n, m + q.months - 1, m, due(n, m + 1), tx]))?;
+    let work = q.work.filter(|_| q.project.is_none()).filter(|w| works::author_of(&app, w).as_deref() == Some(&root));
+    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,end_month,last_month,next_at,tries,tx,seen,project) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?,0,?,?,?)",
+        params![id, q.chain as i64, root, payer, to, amount.to_string(), a, work, clean(&q.name, 30), clean(&q.words, 140), n, m + q.months - 1, m, due(n, m + 1), tx, support::seen(q.quiet), q.project]))?;
     let (x, i) = (app.clone(), id.clone());
     tokio::spawn(async move { for _ in 0..45 { tokio::time::sleep(Duration::from_secs(2)).await; if let Some(s) = get(&x, "id=? AND state='opening'", [&i]).first() { opened(&x, s).await } else { break } } });
     Ok(Json(json!({"id": id, "tx": tx})))
@@ -212,9 +214,11 @@ async fn opened(app: &Arc<App>, s: &Sub) {
     let Some(at) = c.cfg.monthly.as_deref() else { return };
     match outcome(c, &s.tx).await {
         Some(true) => {
-            put(app, s, "active", None);
-            for h in identity::kept(app, &s.root).map(|a| a.0.here).unwrap_or_default() { notice(app, &h, "subscribed", json!({"name": s.name, "words": s.words, "amount": s.amount, "from": (!s.name.is_empty()).then_some(&s.account)})) }
-            if !s.name.is_empty() { support::from_plan(app, s.chain, &s.tx, &s.root, &s.payer, &s.to, s.work.as_deref(), &s.account, &s.name, &s.words).await }
+            // The project may have closed while the plan was on its way.
+            if s.project.as_deref().is_some_and(|p| projects::load(app, p).is_none_or(|p| !p.open || p.hidden.is_some())) { put(app, s, "stopped", Some("closed")) } else { put(app, s, "active", None) }
+            took(app, s, s.last, &s.tx);
+            for h in identity::kept(app, &s.root).map(|a| a.0.here).unwrap_or_default() { notice(app, &h, "subscribed", json!({"name": s.name, "words": s.words, "amount": s.amount, "project": s.project, "from": (!s.name.is_empty()).then_some(&s.account)})) }
+            support::from_plan(app, paid(s), &s.tx, true).await;
             app.bus.say(format!("author:{}", s.root), "author", json!({"root": s.root}));
         }
         Some(false) => put(app, s, "failed", None),
@@ -248,7 +252,8 @@ async fn month(app: &Arc<App>, s: &Sub) -> Result<()> {
     if plan(c, at, &s.id).await?.end == 0 { put(app, s, "cancelled", None); return Ok(()) }
     let a = identity::lately(app, &s.root, 60, 600).await?;
     if a.moved.is_some() || a.payout.as_ref().map(|p| p.address.as_str()) != Some(&s.to) { put(app, s, "stopped", Some("moved")); say(app, s, "moved"); return Ok(()) }
-    if support::is_enough(app, &s.root) { next(Some("enough")); return Ok(()) }
+    if s.project.as_deref().is_some_and(|p| projects::load(app, p).is_none_or(|p| !p.open || p.hidden.is_some())) { put(app, s, "stopped", Some("closed")); say(app, s, "closed"); return Ok(()) }
+    if s.project.is_none() && support::is_enough(app, &s.root) { next(Some("enough")); return Ok(()) }
     // A marker may be back tomorrow; a month in which it is not is let go.
     let tomorrow = |reason: &str| if month_of(now() + 86400) == m && s.tries + 1 < TRIES { later(app, s, now() + 86400, Some(reason), s.tries + 1); true } else { false };
     for b in bindings::of_root(app, &s.root).iter().filter(|b| b.state == "ok" && b.checked.is_none_or(|t| now() - t > 86400)) { bindings::check(app, &a, b).await; }
@@ -265,7 +270,7 @@ async fn month(app: &Arc<App>, s: &Sub) -> Result<()> {
     }
     let tx = match send(app, c, at, &format!("{}{}", call("charge(bytes32)"), pad(&s.id))).await { Ok(t) => t, Err(Unsent::Refused(w)) => bail!("refused: {w}"), Err(Unsent::Other(e)) => return Err(e) };
     match settled(c, &tx, 90).await {
-        Some(true) => { app.db.run(|d| d.execute("UPDATE subs SET last_month=?, tx=? WHERE id=?", params![m, tx, s.id]))?; if m >= s.end { put(app, s, "ended", None); say(app, s, "ended") } else { next(None) } Ok(()) }
+        Some(true) => { app.db.run(|d| d.execute("UPDATE subs SET last_month=?, tx=? WHERE id=?", params![m, tx, s.id]))?; took(app, s, m, &tx); support::from_plan(app, paid(s), &tx, false).await; if m >= s.end { put(app, s, "ended", None); say(app, s, "ended") } else { next(None) } Ok(()) }
         // Not seen yet: the contract takes a month once, so asking again later does no harm.
         x => bail!("charge {tx}: {x:?}"),
     }
@@ -274,7 +279,7 @@ async fn month(app: &Arc<App>, s: &Sub) -> Result<()> {
 // ---------- the reader's own list
 
 pub async fn mine(State(app): S, Me(a): Me) -> Api<Json<Value>> {
-    let v: Vec<Value> = get(&app, "account=? AND state<>'failed' ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", [&a]).iter().map(|s| json!({"id": s.id, "chain": s.chain, "root": s.root, "name": identity::kept(&app, &s.root).and_then(|x| x.0.name), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "reason": s.reason, "began": s.began, "next": (s.state == "active").then_some(s.next), "left": (s.end - s.last).max(0), "tx": s.tx, "enough": support::is_enough(&app, &s.root)})).collect();
+    let v: Vec<Value> = get(&app, "account=? AND state<>'failed' ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", [&a]).iter().map(|s| json!({"id": s.id, "chain": s.chain, "root": s.root, "name": identity::kept(&app, &s.root).and_then(|x| x.0.name), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "reason": s.reason, "began": s.began, "next": (s.state == "active").then_some(s.next), "left": (s.end - s.last).max(0), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
     Ok(Json(json!({"subs": v})))
 }
 fn own(app: &App, a: &str, id: &str) -> Api<Sub> { get(app, "id=? AND account=?", [id, a]).into_iter().next().ok_or_else(|| err::missing("subscription")) }

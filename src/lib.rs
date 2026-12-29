@@ -1,5 +1,7 @@
 //! Nedavah: whose work is this, and how to support them.
 pub mod accounts;
+pub mod backers;
+pub mod badges;
 pub mod bindings;
 pub mod chat;
 pub mod comments;
@@ -12,6 +14,7 @@ pub mod identity;
 pub mod live;
 pub mod moderation;
 pub mod monthly;
+pub mod projects;
 pub mod resolve;
 pub mod shop;
 pub mod support;
@@ -72,6 +75,7 @@ impl App {
         tokio::spawn(works::recheck(self.clone()));
         tokio::spawn(monthly::run(self.clone()));
         tokio::spawn(support::settle(self.clone()));
+        tokio::spawn(projects::books(self.clone()));
         tokio::spawn(grants::watch(self.clone()));
         tokio::spawn(shop::run(self.clone()));
         tokio::spawn(web::sweep(self.clone()));

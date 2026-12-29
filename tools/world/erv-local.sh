@@ -93,12 +93,12 @@ up() {
   build
   local old=0; [ -s "$W/chain.json" ] && old=1
   # genesis a little in the past, 64 blocks 12 s apart, then a block a second in real time: readers walk back from the head
-  local ts; ts=$(( $(date +%s) - 1000 ))
+  local ts; ts=$(( $(date +%s) + ${AHEAD:-0} - 1000 ))
   if [ $old = 1 ]; then anvil --port "$PORT" --chain-id $CHAIN --state "$W/chain.json" --block-time 1 --silent > "$W/anvil.log" 2>&1 &
   else anvil --port "$PORT" --chain-id $CHAIN --number "$START" --timestamp $ts --state "$W/chain.json" --block-time 1 --silent > "$W/anvil.log" 2>&1 & fi
   echo $! > "$W/anvil.pid"; until alive; do sleep 0.1; done
   if [ $old = 1 ]; then rpc anvil_setTime "$(( $(date +%s) + ${AHEAD:-0} ))"; settle 2; echo "up again at $R" >&2; return 0; fi
-  rpc anvil_mine 0x40 0xc; rpc anvil_setTime "$(date +%s)"; settle 1
+  rpc anvil_mine 0x40 0xc; rpc anvil_setTime "$(( $(date +%s) + ${AHEAD:-0} ))"; settle 1
   put() { send $PURSE $C2 "$(cast keccak "$1")$(sed 's/^0x//' "$KIT/code/$2.init")" >/dev/null; }
   put eravon/1 logic; put eravon/1/verify verifier; put eravon/1/panel panel; put eravon/1/board board; put galeed/succession-book book
   lay() { rpc anvil_setCode "$1" "$(cat "$KIT/code/$2.run")"; }

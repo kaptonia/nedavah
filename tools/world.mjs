@@ -41,7 +41,7 @@ const room = createServer(async (q, r) => {
 });
 const kids = []; let going = false; async function stop(c = 0) { if (going) return; going = true; for (const k of kids) k.kill('SIGINT'); room.close(); await erv('down').catch(() => { }); process.exit(c); }
 process.on('SIGINT', () => stop()); process.on('SIGTERM', () => stop());
-console.log('· 测试链'); process.env.AHEAD = String(scene.ahead ||= 0); await erv('up');
+console.log('· 测试链'); /* 场景从四个月前搭起，订阅与支持才有月份可看；搭到最后正好是现在 */ scene.ahead ??= -123 * 86400; process.env.AHEAD = String(scene.ahead); await erv('up');
 /* 订阅合约：照样编译、照样部署，收款币是测试链上的 USDC */
 if (!scene.monthly) { const { execFileSync } = await import('node:child_process'); execFileSync('forge', ['build', '--offline', '--skip', 'test'], { cwd: join(ROOT, 'contracts'), stdio: 'ignore' }); const art = JSON.parse(readFileSync(join(ROOT, 'contracts/out/Monthly.sol/Monthly.json'))), h = await L.rpc('eth_sendTransaction', { from: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266', data: art.bytecode.object + L.USDC.slice(2).toLowerCase().padStart(64, '0') }); for (let i = 0; i < 60 && !scene.monthly; i++) { scene.monthly = (await L.rpc('eth_getTransactionReceipt', h))?.contractAddress; await sleep(150); } const k = await K.generate(); writeFileSync(join(WORLD, 'trigger.key'), k.priv, { mode: 0o600 }); await L.rpc('anvil_setBalance', k.address, '0x8ac7230489e80000'); save(); } room.listen(ROOM_PORT, '127.0.0.1');
 scene.users.warden ||= { words: (await K.entropyToWords(await K.newEntropy())).join(' '), handle: 'warden', name: '站长' }; save(); const admin = (await K.keyFromWords(scene.users.warden.words)).address, guild = JSON.parse(readFileSync(join(WORLD, 'run/guild.json'))).guild;
@@ -85,5 +85,5 @@ monthly = "${scene.monthly}"
 const bin = process.env.BIN || ['release', 'debug'].map(d => join(ROOT, 'target', d, 'nedavah')).find(existsSync); if (!bin) { console.error('请先编译：cargo build --release'); await stop(1); }
 const site = spawn(bin, [CF], { stdio: ['ignore', 'inherit', 'inherit'] }); kids.push(site); site.on('exit', c => { if (!going) { console.error('站点停了', c); stop(1); } });
 for (let i = 0; i < 80; i++) { if (await fetch(SITE + '/api/config').then(r => r.ok, () => false)) break; await sleep(150); }
-if (!scene.done.all) { console.log('· 搭场景'); const t = Date.now(); const { build } = await import('./scene.mjs'); try { await build({ scene, save, site: SITE, L }); scene.done.all = true; save(); console.log(`· 场景搭好，${Math.round((Date.now() - t) / 1000)} 秒`); } catch (e) { console.error('场景没有搭完：', e); if (process.argv.includes('--strict')) await stop(1); } }
+if (!scene.done.all) { console.log('· 搭场景'); const t = Date.now(); const { build } = await import('./scene.mjs'); try { await build({ scene, save, site: SITE, L, ahead: days => DO.ahead({ days }) }); scene.done.all = true; save(); console.log(`· 场景搭好，${Math.round((Date.now() - t) / 1000)} 秒`); } catch (e) { console.error('场景没有搭完：', e); if (process.argv.includes('--strict')) await stop(1); } }
 console.log(`\n  站点     ${SITE}\n  控制台   ${SITE}/stage\n`);

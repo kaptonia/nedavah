@@ -93,6 +93,7 @@ pub fn cards(app: &App, who: &[String]) -> HashMap<String, Value> {
                 v["root"] = json!(root);
                 v["verified"] = json!(ok);
             }
+            if let Some(b) = crate::badges::worn(app, a) { v["wears"] = b }
             m.insert(a.clone(), v);
         }
     }
@@ -156,13 +157,19 @@ pub async fn avatar(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
     Ok(Json(mine(&app, &a)?))
 }
 pub async fn no_avatar(State(app): S, Me(a): Me) -> Api<Json<Value>> { app.db.run(|c| c.execute("UPDATE accounts SET avatar=NULL WHERE address=?", [&a]))?; Ok(Json(mine(&app, &a)?)) }
-/// Decodes, shrinks and writes the picture anew, so nothing hidden in the file is kept.
-pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
+pub fn decoded(body: &[u8]) -> Api<image::DynamicImage> {
     let mut r = image::ImageReader::new(std::io::Cursor::new(body)).with_guessed_format().map_err(|_| err::form("image"))?;
     let mut l = image::Limits::default();
     l.max_image_width = Some(8000); l.max_image_height = Some(8000); l.max_alloc = Some(300 << 20);
     r.limits(l);
-    let img = r.decode().map_err(|_| err::form("image"))?.thumbnail(side, side).to_rgb8();
+    r.decode().map_err(|_| err::form("image"))
+}
+/// Decodes, shrinks and writes the picture anew, so nothing hidden in the file is kept.
+pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
+    let mut img = decoded(body)?.thumbnail(side, side).to_rgba8();
+    // What is see-through turns white, not black.
+    for p in img.pixels_mut() { let a = p[3] as u32; for i in 0..3 { p[i] = ((p[i] as u32 * a + 255 * (255 - a)) / 255) as u8 } p[3] = 255 }
+    let img = image::DynamicImage::ImageRgba8(img).to_rgb8();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img).map_err(|_| err::form("image"))?;
     let sha = crypto::hex_encode(&crypto::sha256(&out));
@@ -170,8 +177,9 @@ pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
     Ok(sha)
 }
 pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
-    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha.trim_end_matches(".jpg")], |r| r.get(0)).optional())?;
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "public, max-age=86400")], b.ok_or_else(|| err::missing("picture"))?).into_response())
+    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha.split('.').next().unwrap_or("")], |r| r.get(0)).optional())?;
+    let b = b.ok_or_else(|| err::missing("picture"))?;
+    Ok(([(header::CONTENT_TYPE, if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }), (header::CACHE_CONTROL, "public, max-age=86400")], b).into_response())
 }
 
 // ---------- notices
@@ -190,7 +198,7 @@ pub fn notice(app: &App, to: &str, kind: &str, data: Value) {
 pub struct Before { before: Option<i64> }
 pub async fn notices(State(app): S, Me(a): Me, Query(q): Query<Before>) -> Api<Json<Value>> {
     let mut v: Vec<Value> = app.db.run(|c| { let mut s = c.prepare("SELECT id,kind,data,at,read FROM notices WHERE account=? AND id<? ORDER BY id DESC LIMIT 50")?; let r = s.query_map(params![a, q.before.unwrap_or(i64::MAX)], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "data": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or_default(), "at": r.get::<_, i64>(3)?, "read": r.get::<_, bool>(4)?})))?.collect(); r })?;
-    for n in &mut v { if let Some(w) = n["data"]["from"].as_str().map(str::to_string) { n["from"] = card(&app, &w) } if let Some(w) = n["data"]["work"].as_str().map(str::to_string) { n["title"] = json!(crate::works::title(&app, &w)) } }
+    for n in &mut v { if let Some(w) = n["data"]["from"].as_str().map(str::to_string) { n["from"] = card(&app, &w) } if let Some(w) = n["data"]["work"].as_str().map(str::to_string) { n["title"] = json!(crate::works::title(&app, &w)) } if let Some(p) = n["data"]["project"].as_str().map(str::to_string) { n["title"] = json!(crate::projects::title(&app, &p)) } }
     Ok(Json(json!({"notices": v})))
 }
 pub async fn notices_read(State(app): S, Me(a): Me) -> Api<Json<Value>> {
@@ -209,6 +217,8 @@ pub async fn lists(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     let cards = cards(&app, &who);
     Ok(Json(json!({"follows": f, "saves": s, "supports": p, "people": cards, "works": crate::works::cards(&app, &s)})))
 }
+/// Everything the account signed for, what it told authors alone included.
+pub async fn stands(State(app): S, Me(a): Me) -> Api<Json<Value>> { Ok(Json(json!({"supports": crate::backers::by_account(&app, &a, true)}))) }
 fn identity_follow(app: &App, t: &str) -> bool { identity::kept(app, t).is_some() }
 /// A follow is of an identity's root, or of a site account that has none.
 pub async fn follow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> {
@@ -255,7 +265,8 @@ pub async fn person(State(app): S, Maybe(me): Maybe, Path(who): Path<String>) ->
     v["followers"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [&target], |r| r.get::<_, i64>(0)))?);
     v["mayWrite"] = json!(match (&me, dm.as_str()) { (None, _) => true, (Some(m), _) if *m == a => false, (Some(m), _) if blocked(&app, &a, m) => false, (_, "none") => false, (Some(m), "followed") => crate::chat::follows(&app, &a, m), _ => true });
     v["blocked"] = json!(me.as_ref().is_some_and(|m| blocked(&app, m, &a)));
-    if shown { v["supports"] = json!(crate::support::by_account(&app, &a)) }
+    v["badges"] = json!(crate::badges::kept(&app, &a));
+    if shown { v["supports"] = json!(crate::backers::by_account(&app, &a, false)) }
     Ok(Json(v))
 }
 #[derive(Deserialize)]

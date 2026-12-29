@@ -162,8 +162,8 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
         let g = crate::grants::grant_json(&app, &w); if g["origin"] == id.as_str() { m["grant"] = g } }
     v["derived"] = json!(made);
     v["comments"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM comments WHERE work=? AND gone IS NULL", [&id], |r| r.get::<_, i64>(0)))?);
-    v["supporters"] = json!(crate::support::of_work(&app, &id));
-    crate::support::mine(&app, &mut v["supporters"], me.as_deref());
+    v["supporters"] = json!(crate::support::of_work(&app, &id, &b.root, me.as_deref()));
+    v["projects"] = json!(crate::projects::of_work(&app, &id, &b.root));
     Ok(Json(v))
 }
 #[derive(Deserialize)]
@@ -241,8 +241,8 @@ pub async fn authors(State(app): S, h: HeaderMap) -> Api<Response> {
         if a.moved.is_some() { return None }
         let b = bindings::of_root(&app, r);
         let ok: Vec<&Binding> = b.iter().filter(|x| x.state == "ok").collect();
-        let backs: Vec<String> = a.here.iter().flat_map(|x| crate::support::by_account(&app, x)).filter_map(|s| s["root"].as_str().map(str::to_string)).collect();
-        Some(json!({"root": r, "name": a.name.clone().or_else(|| ok.first().and_then(|x| x.display.clone())), "avatar": face(&app, &a, &b), "accounts": ok.iter().map(|x| json!({"platform": x.platform, "handle": x.handle, "display": x.display})).collect::<Vec<_>>(), "backs": backs, "supporters": crate::support::names(&app, r), "bio": a.here.first().and_then(|x| bio(&app, x))}))
+        let backs: Vec<String> = a.here.iter().flat_map(|x| crate::support::roots_of(&app, x)).collect();
+        Some(json!({"root": r, "name": a.name.clone().or_else(|| ok.first().and_then(|x| x.display.clone())), "avatar": face(&app, &a, &b), "accounts": ok.iter().map(|x| json!({"platform": x.platform, "handle": x.handle, "display": x.display})).collect::<Vec<_>>(), "backs": backs, "supporters": crate::support::names(&app, r), "wears": a.here.iter().find_map(|x| crate::badges::worn(&app, x)), "bio": a.here.first().and_then(|x| bio(&app, x))}))
     }).collect();
     Ok(tagged(&h, json!({"authors": v})))
 }
@@ -259,7 +259,7 @@ pub fn author_json(app: &App, root: &str) -> Value {
     let accounts: Vec<Value> = b.iter().map(|x| { let mut v = bindings::public(x); if let Some(s) = a.accounts.iter().find(|s| s.platform == x.platform && s.handle == x.handle) { v["since"] = json!(s.since); v["written"] = json!(s.written); } v }).collect();
     let here: Vec<Value> = a.here.iter().map(|x| card(app, x)).filter(|c| c.get("handle").is_some()).collect();
     json!({"root": root, "name": a.name.clone().or_else(|| b.iter().find(|x| x.state == "ok").and_then(|x| x.display.clone())), "named": a.name.is_some(), "since": a.since, "payout": a.payout, "accounts": accounts, "verified": b.iter().any(|x| x.state == "ok"), "here": here, "avatar": face(app, &a, &b),
-        "bio": a.here.first().and_then(|x| bio(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "followers": app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [root], |r| r.get::<_, i64>(0))).unwrap_or(0)})
+        "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "followers": app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [root], |r| r.get::<_, i64>(0))).unwrap_or(0)})
 }
 pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
     let root = root.to_lowercase();
@@ -274,9 +274,10 @@ pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -
     let mut works: Vec<Value> = bindings::of_root(&app, &root).iter().filter(|b| b.state == "ok").flat_map(|b| of_account(&app, &b.platform, &b.handle, b.stable.as_deref())).filter(|w| w["root"] == root.as_str()).collect();
     works.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
     v["works"] = json!(works);
-    v["supporters"] = json!(crate::support::of_root(&app, &root));
-    crate::support::mine(&app, &mut v["supporters"], me.as_deref());
-    v["backs"] = json!(a.here.iter().flat_map(|x| crate::support::by_account(&app, x)).collect::<Vec<_>>());
+    v["supporters"] = json!(crate::backers::of_root(&app, &root, me.as_deref()));
+    v["projects"] = json!(crate::projects::of_root(&app, &root));
+    v["badges"] = json!(crate::badges::of_root(&app, &root));
+    v["backs"] = json!(a.here.iter().flat_map(|x| crate::backers::by_account(&app, x, false)).collect::<Vec<_>>());
     v["rooms"] = json!(crate::chat::rooms_of(&app, &root));
     v["mine"] = json!(me.as_ref().is_some_and(|m| a.here.contains(m)));
     v["following"] = json!(me.as_ref().is_some_and(|m| crate::chat::follows(&app, m, &root)));
@@ -327,6 +328,7 @@ pub async fn recheck(app: Arc<App>) {
 pub fn preview(app: &App, path: &str) -> (String, String) {
     let site = ("nedavah".to_string(), "所有内容都免费看。你喜欢谁，就付给谁。".to_string());
     if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), b["authorName"].as_str().unwrap_or(&site.1).to_string()) }
+    if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) { return (format!("{} · nedavah", p.title), identity::kept(app, &p.root).and_then(|a| a.0.name).unwrap_or(site.1)) }
     if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return (format!("{n} · nedavah"), site.1) } }
     if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return (format!("{} (@{h}) · nedavah", c["name"].as_str().unwrap_or("")), site.1) } }
     site

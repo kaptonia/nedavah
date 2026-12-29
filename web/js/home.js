@@ -1,4 +1,4 @@
-import { el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, pname, published, clearErr, menu } from './util.js';
+import { el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu } from './util.js';
 import { me, needLogin, onMe } from './session.js';
 import { go, title } from './main.js';
 import * as rank from './rank.js';
@@ -21,10 +21,10 @@ export function post() {
   const i = el('input', { class: 'inp', placeholder: 'https://', name: 'url', autofocus: true }), s = sheet({ title: S.post.go, body: [field(S.post.label, i, S.post.hint), errLine()], foot: [btn(S.cancel, () => s.close()), act(S.post.put, async () => { clearErr(s.box); if (!i.value.trim()) return i.focus(); const r = await api('/works', { method: 'POST', body: { url: i.value } }); await directory(true).catch(() => { }); s.close(); go('/w/' + r.work); })] }); i.focus();
 }
 
-export const meta = w => el('span', { class: 'meta' }, el('span', { class: 'by' }, w.authorName || w.handle || S.someone, tick(w.root)), el('span', {}, pname(w.platform)), published(w) && el('time', {}, published(w).slice(0, 10)));
+export const meta = w => el('span', { class: 'meta' }, el('span', { class: 'by' }, w.authorName || w.handle || S.someone, tick(w.root), wears(dir?.authors.find(a => a.root === w.root))), el('span', {}, pname(w.platform)), published(w) && el('time', {}, published(w).slice(0, 10)));
 export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'chat', track: 'bell', artwork: 'image', article: 'book', page: 'book' }[w.kind] || 'image'; const c = el('span', { class: 'cover p-' + w.platform, 'aria-hidden': 'true' }, icon(g, 28, 1.4)); if (w.thumb) { const i = el('img', { src: w.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); c.append(i); } return c; }
 export const row = (w, why, more) => el('article', { class: 'item' }, el('a', { class: 'hit', href: '/w/' + w.id }, cover(w), el('span', { class: 'txt' }, el('b', {}, w.title), meta(w), why && el('span', { class: 'why' }, why))), more);
-export const authorRow = a => el('a', { class: 'person line', href: '/a/' + a.root }, avatar(a, 44), el('div', {}, el('b', {}, el('bdi', {}, a.name || a.root.slice(0, 10)), tick(true)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · '))), icon('go', 18));
+export const authorRow = a => el('a', { class: 'person line', href: '/a/' + a.root }, avatar(a, 44), el('div', {}, el('b', {}, el('bdi', {}, a.name || a.root.slice(0, 10)), tick(true), wears(a)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · '))), icon('go', 18));
 
 let box, query = '';
 export function find(q) { query = q; const i = document.querySelector('.ask textarea'); if (i) { i.value = q; draw(); } }
