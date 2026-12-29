@@ -5,6 +5,7 @@ pub mod badges;
 pub mod bindings;
 pub mod chat;
 pub mod comments;
+pub mod company;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -75,6 +76,7 @@ impl App {
         tokio::spawn(monthly::run(self.clone()));
         tokio::spawn(support::settle(self.clone()));
         tokio::spawn(projects::books(self.clone()));
+        tokio::spawn(company::run(self.clone()));
         tokio::spawn(grants::watch(self.clone()));
         tokio::spawn(shop::run(self.clone()));
         tokio::spawn(web::sweep(self.clone()));

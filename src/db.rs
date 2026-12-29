@@ -98,9 +98,10 @@ CREATE INDEX IF NOT EXISTS supports_root ON supports(root, id);
 -- Monthly support: the plan on the chain, and what this site knows beside it. Months count from
 -- year 0; `missed` is the month the author came and the wallet was short.
 CREATE TABLE IF NOT EXISTS subs(
-  id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, project TEXT, name TEXT NOT NULL, words TEXT NOT NULL, seen TEXT NOT NULL DEFAULT 'public',
+  id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, project TEXT, company TEXT, name TEXT NOT NULL, words TEXT NOT NULL, seen TEXT NOT NULL DEFAULT 'public',
   state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, months INTEGER NOT NULL, end_month INTEGER NOT NULL DEFAULT 0, last_month INTEGER NOT NULL DEFAULT 0, paid_at INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS subs_root ON subs(root, state);
+CREATE INDEX IF NOT EXISTS subs_company ON subs(company, state);
 -- How far each contract has been read, and the reminders an author has had.
 CREATE TABLE IF NOT EXISTS looked(name TEXT PRIMARY KEY, block INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS called(root TEXT NOT NULL, month INTEGER NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(root,month,step));
@@ -110,8 +111,19 @@ CREATE TABLE IF NOT EXISTS charges(sub TEXT NOT NULL, month INTEGER NOT NULL, tx
 CREATE INDEX IF NOT EXISTS supports_project ON supports(project);
 CREATE INDEX IF NOT EXISTS supports_account ON supports(account);
 -- A project: some of an author's works under one purpose.
-CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, purpose TEXT NOT NULL, cover TEXT, works TEXT NOT NULL, price TEXT, open INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, purpose TEXT NOT NULL, cover TEXT, works TEXT NOT NULL, price TEXT, open INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT, company TEXT, stage TEXT NOT NULL DEFAULT 'on', version TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS projects_root ON projects(root);
+CREATE INDEX IF NOT EXISTS projects_company ON projects(company);
+-- Companies on the chain that a page or a project here belongs to. `none`: no page yet; `over`:
+-- the company named a successor and can do nothing more. What stands is what its own proposals said.
+CREATE TABLE IF NOT EXISTS companies(address TEXT PRIMARY KEY, ledger TEXT NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, price TEXT, version TEXT NOT NULL, state TEXT NOT NULL, hidden TEXT, at INTEGER NOT NULL, read_at INTEGER NOT NULL);
+-- An author's own word that they hold a seat in a company or manage it, as the chain last bore out.
+CREATE TABLE IF NOT EXISTS memberships(root TEXT NOT NULL, company TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, shown INTEGER NOT NULL, at INTEGER NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(root,company));
+CREATE INDEX IF NOT EXISTS memberships_company ON memberships(company);
+-- Proposals written here for a company to pass, and what became of them.
+CREATE TABLE IF NOT EXISTS acts(id TEXT PRIMARY KEY, company TEXT NOT NULL, kind TEXT NOT NULL, project TEXT, file_hash TEXT NOT NULL, files TEXT NOT NULL, calls TEXT NOT NULL, contents TEXT NOT NULL, from_id INTEGER NOT NULL, proposal INTEGER, state TEXT NOT NULL, why TEXT, deadline INTEGER NOT NULL, expiry INTEGER NOT NULL, by_account TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS acts_project ON acts(project);
+CREATE INDEX IF NOT EXISTS acts_state ON acts(state);
 -- What a page said a coming payment is for, and the payments that were for a project.
 CREATE TABLE IF NOT EXISTS meant(id TEXT PRIMARY KEY, project TEXT NOT NULL, chain INTEGER NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, payer TEXT, nots TEXT NOT NULL, next INTEGER NOT NULL, after INTEGER NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS paid(chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, project TEXT NOT NULL, payer TEXT NOT NULL, value TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(chain,tx,log_index));

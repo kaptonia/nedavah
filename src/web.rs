@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, badges, chat, comments, grants, moderation, monthly, notes, projects, shop, support, works, App};
+use crate::{accounts, badges, chat, comments, company, grants, moderation, monthly, notes, projects, shop, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -101,7 +101,7 @@ pub struct Visitor(pub String);
 fn headers(app: &App, mut res: Response, api: bool) -> Response {
     let h = res.headers_mut();
     let mut set = |k: &'static str, v: String| { if let Ok(v) = HeaderValue::from_str(&v) { h.insert(k, v); } };
-    let mut to: Vec<String> = app.cfg.chains.iter().flat_map(|c| c.browser_rpc.iter()).filter_map(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization()).collect();
+    let mut to: Vec<String> = app.cfg.chains.iter().flat_map(|c| c.browser_rpc.iter()).chain(app.cfg.shops.iter().flat_map(|c| c.browser_rpc.iter())).filter_map(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization()).collect();
     if let Some(c) = &app.cfg.control { to.push(c.clone()) }
     to.sort(); to.dedup();
     set("content-security-policy", format!("default-src 'self'; img-src 'self' data: blob: https://i.ytimg.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://avatars.githubusercontent.com https://*.hdslb.com https://i1.sndcdn.com https://substackcdn.com; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' {}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", to.join(" ")));
@@ -155,6 +155,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/projects", get(projects::all).post(projects::make)).route("/projects/cover", post(projects::cover).layer(DefaultBodyLimit::max(9 << 20)))
         .route("/projects/{id}", get(projects::show).put(projects::edit).delete(projects::withdraw)).route("/projects/{id}/open", put(projects::turn))
         .route("/projects/{id}/meant", post(projects::meant)).route("/meant/{key}", put(projects::told).delete(projects::unmeant))
+        .route("/companies/{address}", get(company::show)).route("/companies/{address}/acts", post(company::wish)).route("/companies/{address}/owing", get(monthly::owing_to))
+        .route("/acts/{id}", get(company::act))
+        .route("/me/companies", get(company::mine).put(company::shown)).route("/me/companies/{address}", put(company::join).delete(company::part))
         .route("/badges", get(badges::list).post(badges::make)).route("/badges/picture", post(badges::picture))
         .route("/badges/{id}", put(badges::edit).delete(badges::drop)).route("/badges/{id}/people", get(badges::people).post(badges::give)).route("/badges/{id}/people/{who}", delete(badges::back))
         .route("/me/badges", get(badges::given)).route("/me/badges/{id}", put(badges::answer)).route("/me/wears", put(badges::wear))
@@ -196,7 +199,8 @@ async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
     json!({"origin": c.origin, "sample": c.sample, "now": now(),
-        "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "shops": x.shop_from.is_some(), "monthly": x.monthly})).collect::<Vec<_>>(),
+        "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "monthly": x.monthly})).collect::<Vec<_>>(),
+        "shops": c.shops.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "explorer": x.explorer})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})
 }
 

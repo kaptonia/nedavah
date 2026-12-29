@@ -1,8 +1,8 @@
 # nedavah
 
-Authors put up their own works; readers support them directly.
+Creators add their own works; readers support them directly.
 
-Works stay where they were published. This site keeps links, what authors write beside them, identities, a way to pay an author straight from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the authors who want one.
+Works stay where they were published. This site keeps links, what creators write beside them, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
 
 A prototype. It runs on a test chain; nothing is deployed, and the monthly contract has not been audited.
 
@@ -14,7 +14,7 @@ cargo build
 node tools/world.mjs --fresh       # a test chain, stand-in platforms, the site; about two minutes
 ```
 
-The site is at http://localhost:8800 and its control room at http://localhost:8800/stage. Everything runs on this machine: the chain is a throwaway one with the real Zikaron, Galeed and Eravon contracts, identities and orders are made with the real command-line programs in `kit/`, and the coins are test coins. The first run builds those programs and contracts from checkouts of [Eravon](https://github.com/kaptonia/eravon) and [Zikaron](https://github.com/kaptonia/zikaron) beside this one; `tools/world/README.md` names the settings. The public repositories do not carry two small data files it reads, `reference/multicall3/runtime.hex` and `tools/gauges/anvil-world/data/succession-book.init.hex`, so for now the sample cannot be built from them alone. The site itself can.
+The site is at http://localhost:8800 and its control room at http://localhost:8800/stage. Everything runs on this machine: the chain is a throwaway one with the real Zikaron, Galeed, Eravon and Chelek contracts, identities and orders are made with the real command-line programs in `kit/`, and the coins are test coins. The first run builds those programs and contracts from checkouts of [Eravon](https://github.com/kaptonia/eravon), [Zikaron](https://github.com/kaptonia/zikaron) and [Chelek](https://github.com/kaptonia/chelek) beside this one; `tools/world/README.md` names the settings. The public repositories do not carry two small data files it reads, `reference/multicall3/runtime.hex` and `tools/gauges/anvil-world/data/succession-book.init.hex`, so for now the sample cannot be built from them alone. The site itself can.
 
 Ctrl-C stops it all; `node tools/world.mjs` goes on from there.
 
@@ -27,6 +27,7 @@ node tools/words.mjs               # both languages have every word, every error
 node tools/md-check.mjs            # what the notes' Markdown turns into
 node tools/attacks.mjs             # attacks that once worked, replayed
 node tools/months.mjs              # subscriptions through several months; moves the sample's clock
+node tools/firms.mjs               # companies: proposals, payments, collecting and ending; moves the clock
 node tools/flows.mjs               # real clicks through every road; the sample must be running
 node tools/quiet.mjs               # an open page sends next to nothing
 node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
@@ -36,21 +37,22 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 
 | Where | What |
 |---|---|
-| `src/identity.rs`, `bindings.rs` | an author's identity from the chain, and the marker on each platform |
+| `src/identity.rs`, `bindings.rs` | a creator's identity from the chain, and the marker on each platform |
 | `src/resolve.rs`, `fetch.rs` | reading works and profiles from public pages |
-| `src/notes.rs`, `web/js/md.js` | what an author writes beside a work, likes and saves |
+| `src/notes.rs`, `web/js/md.js` | what a creator writes beside a work, likes and saves |
 | `src/support.rs` | where to pay, read anew each time it is asked, and names on payments |
-| `src/projects.rs`, `web/js/projects.js` | projects: some of an author's works under one purpose, and which payments were for it |
-| `src/backers.rs`, `web/js/backers.js` | who stands behind an author or a project, and behind whom an account stands |
-| `src/badges.rs`, `web/js/badges.js` | badges authors design and give to people who supported them |
-| `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the author's |
+| `src/projects.rs`, `web/js/projects.js` | projects: some of a creator's works under one purpose, and which payments were for it |
+| `src/company.rs`, `web/js/company.js` | Chelek companies: their pages and projects, each act by a proposal of the company's own, written here and read back from the chain |
+| `src/backers.rs`, `web/js/backers.js` | who stands behind a creator or a project, and behind whom an account stands |
+| `src/badges.rs`, `web/js/badges.js` | badges creators design and give to people who supported them |
+| `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the creator's |
 | `src/grants.rs` | chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
 | `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
-For now it reads Ethereum mainnet and no other chain. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+For now everything is on Ethereum mainnet, except the shops, which may also be on OP Mainnet and Base. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
 
 ## License
 

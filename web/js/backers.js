@@ -13,7 +13,8 @@ export function crowd(l, none) {
   return el('div', { class: 'crowd' }, part(S.back.subs, subs, 44, 'subsl'), part(S.back.once, once, 34, 'oncel'));
 }
 /* 个人主页：他支持了谁，支持了哪些项目 */
+const homeOf = x => (x.author?.company ? '/c/' : '/a/') + x.root;
 export function standing(l, cover) {
-  const row = x => el('li', {}, x.project ? el('a', { class: 'pthumb', href: '/p/' + x.project.id, tabindex: '-1' }, cover(x.project)) : el('a', { href: '/a/' + x.root, tabindex: '-1' }, avatar({ ...x.author, name: x.name }, 44)), el('div', {}, el('p', { class: 'nm' }, x.project ? el('a', { href: '/p/' + x.project.id }, x.project.title) : el('a', { href: '/a/' + x.root }, el('bdi', {}, x.name || S.someone)), !x.project && x.author?.verified ? tick(true) : null, x.quiet && el('span', { class: 'tag' }, S.pay.quietTag)), el('small', {}, said(x), x.project && [' · ', x.name || S.someone])), tally(x));
+  const row = x => el('li', {}, x.project ? el('a', { class: 'pthumb', href: '/p/' + x.project.id, tabindex: '-1' }, cover(x.project)) : el('a', { href: homeOf(x), tabindex: '-1' }, avatar({ ...x.author, name: x.name }, 44)), el('div', {}, el('p', { class: 'nm' }, x.project ? el('a', { href: '/p/' + x.project.id }, x.project.title) : el('a', { href: homeOf(x) }, el('bdi', {}, x.name || S.someone)), !x.project && x.author?.verified ? tick(true) : null, x.quiet && el('span', { class: 'tag' }, S.pay.quietTag)), el('small', {}, said(x), x.project && [' · ', x.name || S.someone])), tally(x));
   const part = (t, k) => k.length ? el('section', {}, el('h3', {}, t, el('span', {}, k.length)), el('ul', { class: 'subsl' }, k.map(row))) : null; return el('div', { class: 'crowd' }, part(S.back.authors, l.filter(x => !x.project)), part(S.back.projects, l.filter(x => x.project)));
 }

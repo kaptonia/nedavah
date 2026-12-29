@@ -29,7 +29,8 @@ export class Zik {
   name_(n) { return this.face('face-name', '--name', n); } account(p, h) { return this.face('face-account', '--platform', p, '--handle', h); }
   /* 站点给的那一行：zikaron-consent:<根>:<地址>:<角色>:<签名> */
   link(line) { const [, root, a, role, sig] = /^zikaron-consent:(0x[0-9a-f]{40}):(0x[0-9a-f]{40}):([a-z0-9-]+):(0x[0-9a-f]{130})$/.exec(line.trim()) || []; if (!root) throw new Error('这一行不完整'); if (root !== this.root) throw new Error('这一行签给了别的身份'); return this.face('face-key', '--address', a, '--role', role, '--sig', sig); }
-  async payout(k) { const t = `zikaron.face/1\nroot:${this.root}\naddress:${k.address}\nrole:payout`; return this.link(`zikaron-consent:${this.root}:${k.address}:payout:${await K.signPersonal(k.priv, 'zikaron.face/1\n0x' + sha(t))}`); }
+  payout(k) { return this.role(k, 'payout'); }
+  async role(k, role) { const t = `zikaron.face/1\nroot:${this.root}\naddress:${k.address}\nrole:${role}`; return this.link(`zikaron-consent:${this.root}:${k.address}:${role}:${await K.signPersonal(k.priv, 'zikaron.face/1\n0x' + sha(t))}`); }
   async table() { return (await this.cli('face-table', '--root', this.root, '--endpoint', `${CHAIN}=${RPC}`)).table; }
   async release(match) { const f = (await this.table()).faces.find(f => f.state === 'bound' && match(f)); if (!f) throw new Error('没有这一项'); return this.face('face-release', '--subject', f.spans.at(-1).entry); }
   async record(file, note) { const r = await this.on('history', '--file', file, '--note', note); await this.send(); return r.entryId; }

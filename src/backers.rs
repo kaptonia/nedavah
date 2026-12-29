@@ -2,7 +2,7 @@
 //! line however often they paid: whether they subscribe, for how many months they have paid, and
 //! how many times they gave once. Amounts are never part of it, and nobody is ordered by them.
 use crate::accounts::card;
-use crate::{identity, projects, works, App};
+use crate::{company, identity, projects, works, App};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -23,8 +23,7 @@ fn sum(app: &App, l: &[&Line]) -> Value {
 }
 /// Subscribers first, the longest standing at the head; then those who gave once, the latest at
 /// the head. A name given to the author alone is shown to the author and to whoever gave it.
-fn people(app: &App, l: Vec<Line>, root: &str, me: Option<&str>) -> Vec<Value> {
-    let own = me.is_some_and(|m| identity::root_of(app, m).as_deref() == Some(root));
+fn people(app: &App, l: Vec<Line>, own: bool, me: Option<&str>) -> Vec<Value> {
     let is_me = |x: &Line| me.is_some_and(|m| x.who.as_deref() == Some(m) || x.payer == m);
     let mut g: Vec<(String, Vec<&Line>)> = vec![];
     for x in l.iter().filter(|x| !x.quiet || own || is_me(x)) { let k = x.who.clone().unwrap_or_else(|| x.payer.clone()); match g.iter_mut().find(|y| y.0 == k) { Some(y) => y.1.push(x), None => g.push((k, vec![x])) } }
@@ -41,8 +40,8 @@ fn people(app: &App, l: Vec<Line>, root: &str, me: Option<&str>) -> Vec<Value> {
     v.truncate(400);
     v
 }
-pub fn of_root(app: &App, root: &str, me: Option<&str>) -> Vec<Value> { people(app, lines(app, "root=?1 AND project IS NULL", root), root, me) }
-pub fn of_project(app: &App, p: &str, root: &str, me: Option<&str>) -> Vec<Value> { people(app, lines(app, "project=?1", p), root, me) }
+pub fn of_root(app: &App, root: &str, me: Option<&str>) -> Vec<Value> { people(app, lines(app, "root=?1 AND project IS NULL", root), me.is_some_and(|m| identity::root_of(app, m).as_deref() == Some(root) || company::is_member(app, root, m)), me) }
+pub fn of_project(app: &App, p: &str, own: bool, me: Option<&str>) -> Vec<Value> { people(app, lines(app, "project=?1", p), own, me) }
 
 /// Behind whom an account stands, one line for each author and each project. `all` is for the
 /// account itself and holds what it told authors alone.

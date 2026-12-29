@@ -7,7 +7,7 @@ use crate::error::{self as err, Api};
 use crate::identity::{self, Author};
 use crate::resolve::clean;
 use crate::web::{limit, Maybe, Me, Visitor, S};
-use crate::{bindings, projects, App};
+use crate::{bindings, company, projects, App};
 use akhuzan_market::crypto::{hex_decode, hex_encode};
 use akhuzan_market::eth;
 use axum::extract::{Path, Query, State};
@@ -38,14 +38,23 @@ pub struct Pay { work: Option<String>, project: Option<String> }
 /// platform page is read again when the last reading is old, and only then is an address given.
 pub async fn pay(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Path(root): Path<String>, Query(q): Query<Pay>) -> Api<Json<Value>> {
     limit(&app, &ip, "pay", 60)?;
-    let (a, b) = match payable(&app, &root.to_lowercase(), q.work.as_deref(), q.project.as_deref()).await? { Ok(x) => x, Err(v) => return Ok(Json(v)) };
-    let Some(p) = &a.payout else { return Ok(Json(json!({"no": "no-address"}))) };
-    Ok(Json(json!({"to": eth::checksum(&p.address), "since": p.since, "recent": p.changed && now() - p.since < 7 * 86400, "name": a.name.clone().or(b.display.clone()), "binding": bindings::public(&b), "chains": app.chains.iter().map(|c| c.cfg.id).collect::<Vec<_>>()})))
+    let p = match payable(&app, &root.to_lowercase(), q.work.as_deref(), q.project.as_deref()).await? { Ok(x) => x, Err(v) => return Ok(Json(v)) };
+    let kept = match &p.company { Some(c) => company::retention(&app, c).await, None => None };
+    Ok(Json(json!({"to": eth::checksum(&p.to), "since": p.since, "recent": p.recent, "name": p.name, "binding": p.binding, "company": p.company.as_deref().map(|c| company::brief(&app, c)), "retention": kept, "chains": app.chains.iter().map(|c| c.cfg.id).collect::<Vec<_>>()})))
 }
-/// Whether this author can be paid now: the author as just read, or why not.
-pub async fn payable(app: &Arc<App>, root: &str, work: Option<&str>, project: Option<&str>) -> Api<Result<(Author, bindings::Binding), Value>> {
+/// Where the money goes: an author's own address, or the ledger of a company.
+pub struct Payee { pub to: String, pub since: i64, pub recent: bool, pub name: Option<String>, pub binding: Value, pub company: Option<String> }
+/// Whether this author, project or company can be paid now, and at which address: as just read,
+/// or why not.
+pub async fn payable(app: &Arc<App>, root: &str, work: Option<&str>, project: Option<&str>) -> Api<Result<Payee, Value>> {
     if !identity::is_root(root) { return Err(err::form("root")) }
-    if let Some(p) = project { match projects::load(app, p).filter(|p| p.root == root && p.hidden.is_none()) { None => return Err(err::missing("project")), Some(p) if !p.open => return Ok(Err(json!({"no": "closed"}))), _ => {} } }
+    let of = match project { Some(p) => projects::load(app, p).filter(|p| p.root == root && p.stage != "draft").and_then(|p| p.company), None => company::load(app, root).map(|c| c.address) };
+    if let Some(a) = of {
+        if let Some(p) = project { let p = projects::load(app, p).filter(|p| p.hidden.is_none()).ok_or_else(|| err::missing("project"))?; if !p.open { return Ok(Err(json!({"no": "closed"}))) } if !bindings::joined(app, root) { return Ok(Err(json!({"no": "unverified"}))) } }
+        let c = company::lately(app, &a, 5).await.map_err(|e| err::unread(e.to_string()))?;
+        return Ok(match c.state.as_str() { "open" if c.taken_down() => Err(json!({"no": "closed"})), "open" => Ok(Payee { to: c.ledger, since: 0, recent: false, name: Some(c.name), binding: Value::Null, company: Some(c.address) }), "over" => Err(json!({"no": "over"})), _ => Err(json!({"no": "closed"})) })
+    }
+    if let Some(p) = project { match projects::load(app, p).filter(|p| p.root == root && p.hidden.is_none() && p.stage != "draft") { None => return Err(err::missing("project")), Some(p) if !p.open => return Ok(Err(json!({"no": "closed"}))), _ => {} } }
     let a = identity::lately(app, root, 5, 120).await.map_err(|e| err::unread(e.to_string()))?;
     if let Some(m) = &a.moved { return Ok(Err(json!({"no": "moved", "to": m}))) }
     // From a work's page: that work's account must be this author's. Where the platform gives
@@ -62,11 +71,10 @@ pub async fn payable(app: &Arc<App>, root: &str, work: Option<&str>, project: Op
     if let Some((_, b, _)) = &work { held.retain(|x| b.as_ref().is_some_and(|b| b.root == root && b.platform == x.platform && b.handle == x.handle)) } else { held.retain(|b| b.state == "ok") }
     for b in held.iter_mut() { if b.checked.is_none_or(|t| now() - t > 600) { if let Some(n) = bindings::check(app, &a, b).await { *b = n } } }
     let Some(b) = held.iter().find(|b| b.state == "ok") else { return Ok(Err(json!({"no": "unverified"}))) };
-    if a.payout.is_none() { return Ok(Err(json!({"no": "no-address"}))) }
+    let Some(p) = &a.payout else { return Ok(Err(json!({"no": "no-address"}))) };
     // Enough for the author is not enough for a project, which is closed on its own.
     if project.is_none() && is_enough(app, root) { return Ok(Err(json!({"no": "enough"}))) }
-    let b = b.clone();
-    Ok(Ok((a, b)))
+    Ok(Ok(Payee { to: p.address.clone(), since: p.since, recent: p.changed && now() - p.since < 7 * 86400, name: a.name.clone().or(b.display.clone()), binding: bindings::public(b), company: None }))
 }
 
 // ---------- putting a name beside a payment
@@ -101,6 +109,12 @@ fn was_payout(app: &App, root: &str, a: &str, at: i64) -> bool {
         .any(|s| s["since"]["blockTimestamp"].as_i64().is_some_and(|x| x <= at + 120) && s["until"]["blockTimestamp"].as_i64().is_none_or(|x| at <= x + 3600))
 }
 
+/// The same for whoever the payment is said to be for. A company's ledger is always the same one.
+fn was_payee(app: &App, root: &str, project: Option<&projects::Project>, a: &str, at: i64) -> bool {
+    let of = match project { Some(p) => p.company.clone(), None => Some(root.to_string()) };
+    match of.and_then(|c| company::load(app, &c)) { Some(c) => c.ledger == a, None => was_payout(app, root, a, at) }
+}
+
 #[derive(Deserialize)]
 pub struct Claim { chain: u64, tx: String, root: String, work: Option<String>, project: Option<String>, name: String, words: Option<String>, #[serde(default)] quiet: bool }
 /// Who sees the name: everybody, or the author alone.
@@ -113,14 +127,14 @@ pub async fn challenge(State(app): S, Extension(Visitor(ip)): Extension<Visitor>
     let name = clean(&q.name, 30);
     if name.is_empty() { return Err(err::form("name")) }
     let words = clean(q.words.as_deref().unwrap_or(""), 140);
-    let a: Author = identity::at_most(&app, &root, 60).await.map_err(|e| err::unread(e.to_string()))?;
+    let project = q.project.as_deref().and_then(|p| projects::load(&app, p)).filter(|p| p.root == root && p.hidden.is_none() && p.stage != "draft");
+    let who = match company::title(&app, &root) { Some(n) => n, None => { let a: Author = identity::at_most(&app, &root, 60).await.map_err(|e| err::unread(e.to_string()))?; a.name.unwrap_or_default() } };
     let all = transfers(&app, q.chain, &tx).await.map_err(|e| err::unread(e.to_string()))?.ok_or_else(|| err::coded(404, "E_NO_TX"))?;
-    let m = all.into_iter().find(|m| m.value > 0 && was_payout(&app, &root, &m.to, m.time)).ok_or_else(|| err::coded(422, "E_NOT_SUPPORT"))?;
+    let m = all.into_iter().find(|m| m.value > 0 && was_payee(&app, &root, project.as_ref(), &m.to, m.time)).ok_or_else(|| err::coded(422, "E_NOT_SUPPORT"))?;
     if app.db.run(|d| d.query_row("SELECT 1 FROM supports WHERE chain=? AND tx=? AND log_index=?", params![q.chain as i64, tx, m.log], |_| Ok(())).optional())?.is_some() { return Err(err::taken("claimed")) }
     let usdc = format!("{}.{:06}", m.value / 1_000_000, m.value % 1_000_000);
     let usdc = usdc.trim_end_matches('0').trim_end_matches('.').to_string();
-    let (h, o, who) = (app.cfg.host().to_string(), app.cfg.origin.clone(), a.name.clone().unwrap_or_default());
-    let project = q.project.as_deref().and_then(|p| projects::load(&app, p)).filter(|p| p.root == root && p.hidden.is_none());
+    let (h, o) = (app.cfg.host().to_string(), app.cfg.origin.clone());
     let what = match (&project, q.quiet) { (None, false) => format!("Show the name \"{name}\" as a supporter of {who} ({root})."), (Some(p), false) => format!("Show the name \"{name}\" as a supporter of the project \"{}\" by {who} ({root}).", p.title), (None, true) => format!("Tell {who} ({root}), and nobody else, that this payment is from \"{name}\"."), (Some(p), true) => format!("Tell {who} ({root}), and nobody else, that this payment to the project \"{}\" is from \"{name}\".", p.title) };
     let data = json!({"root": root, "seen": seen(q.quiet), "project": project.as_ref().map(|p| &p.id), "work": q.work.filter(|_| project.is_none()).filter(|w| crate::works::author_of(&app, w).as_deref() == Some(&root)), "chain": q.chain, "tx": tx, "log": m.log, "block": m.block, "hash": m.hash, "time": m.time, "to": m.to, "value": m.value.to_string(), "name": name, "words": words});
     let (message, nonce) = ask(&app, &m.from, "support", Some(data), |n| format!("{h} asks you to confirm a payment you made:\n\n{what}{}\nPayment: {usdc} USDC on {}, transaction {tx}, log {}\n\nThis sends no transaction and moves no funds.\n\nURI: {o}\nChain ID: {}\nNonce: {n}\nExpires: {}", if words.is_empty() { String::new() } else { format!("\nWords: {words}") }, c.cfg.name_en, m.log, c.cfg.id, crate::accounts::iso(now() + 600)))?;
@@ -164,7 +178,7 @@ pub async fn claim(State(app): S, Maybe(me): Maybe, Json(q): Json<Signed>) -> Ap
         params![d["project"].as_str(), d["seen"].as_str().unwrap_or("public"), d["root"].as_str(), d["work"].as_str(), chain as i64, d["tx"].as_str(), d["log"].as_i64(), d["block"].as_i64(), d["hash"].as_str(), d["time"].as_i64(), payer, d["to"].as_str(), d["value"].as_str(), account, d["name"].as_str(), d["words"].as_str(), now()])?; Ok(c.last_insert_rowid()) }).map_err(|_| err::taken("claimed"))?;
     let root = d["root"].as_str().unwrap_or("").to_string();
     tell(&app, &root, d["work"].as_str());
-    for h in identity::kept(&app, &root).map(|x| x.0.here).unwrap_or_default() { notice(&app, &h, "support", json!({"name": d["name"], "words": d["words"], "value": d["value"], "work": d["work"], "project": d["project"], "from": account})) }
+    for h in company::hears(&app, &root, d["project"].as_str()) { notice(&app, &h, "support", json!({"name": d["name"], "words": d["words"], "value": d["value"], "work": d["work"], "project": d["project"], "firm": company::firm(&app, &root), "from": account})) }
     Ok(Json(json!({"id": id})))
 }
 /// A payment of a plan. The first carries the name its reader gave; each one for a project is
@@ -184,7 +198,7 @@ fn tell(app: &App, root: &str, work: Option<&str>) { app.bus.say(format!("author
 /// The supporter takes the name off, or the author puts it away.
 pub async fn hide(State(app): S, Me(a): Me, Path(id): Path<i64>) -> Api<Json<Value>> {
     let (root, work, who, payer): (String, Option<String>, Option<String>, String) = app.db.run(|c| c.query_row("SELECT root,work,account,payer FROM supports WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional())?.ok_or_else(|| err::missing("support"))?;
-    if who.as_deref() != Some(&a) && payer != a && identity::root_of(&app, &a).as_deref() != Some(&root) { return Err(err::forbidden("not yours")) }
+    if who.as_deref() != Some(&a) && payer != a && identity::root_of(&app, &a).as_deref() != Some(&root) && !company::is_member(&app, &root, &a) { return Err(err::forbidden("not yours")) }
     app.db.run(|c| c.execute("UPDATE supports SET state='hidden' WHERE id=?", [id]))?;
     tell(&app, &root, work.as_deref());
     Ok(Json(json!({})))

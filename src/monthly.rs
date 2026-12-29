@@ -6,8 +6,8 @@ use crate::accounts::notice;
 use crate::db::now;
 use crate::error::{self as err, Api, ApiError};
 use crate::resolve::clean;
-use crate::web::{limit, Me, S};
-use crate::{bindings, identity, projects, support, works, App, ChainCtx};
+use crate::web::{limit, Maybe, Me, S};
+use crate::{bindings, company, identity, projects, support, works, App, ChainCtx};
 use akhuzan_market::crypto::{hex_decode, hex_encode, random};
 use akhuzan_market::eth::{checksum, keccak256, parse_address};
 use anyhow::{anyhow, Result};
@@ -61,16 +61,18 @@ fn name_of(payer: &str, salt: &str) -> String { format!("0x{}", hex_encode(&kecc
 
 /// `opening` handed out, and perhaps on its way; `active`; `stopped` over here though the plan
 /// may stand on the chain; `cancelled` ended on the chain; `ended` ran its months.
-struct Sub { id: String, chain: u64, root: String, payer: String, to: String, amount: String, account: String, work: Option<String>, name: String, words: String, seen: String, project: Option<String>, state: String, reason: Option<String>, began: i64, months: i64, end: i64, last: i64, paid: i64, missed: i64, tx: String }
-const COLS: &str = "id,chain,root,payer,to_address,amount,account,work,name,words,state,reason,began,months,end_month,last_month,paid_at,missed,tx,seen,project";
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, chain: r.get::<_, i64>(1)? as u64, root: r.get(2)?, payer: r.get(3)?, to: r.get(4)?, amount: r.get(5)?, account: r.get(6)?, work: r.get(7)?, name: r.get(8)?, words: r.get(9)?, state: r.get(10)?, reason: r.get(11)?, began: r.get(12)?, months: r.get(13)?, end: r.get(14)?, last: r.get(15)?, paid: r.get(16)?, missed: r.get(17)?, tx: r.get(18)?, seen: r.get(19)?, project: r.get(20)? }) }
+struct Sub { id: String, chain: u64, root: String, payer: String, to: String, amount: String, account: String, work: Option<String>, name: String, words: String, seen: String, project: Option<String>, company: Option<String>, state: String, reason: Option<String>, began: i64, months: i64, end: i64, last: i64, paid: i64, missed: i64, tx: String }
+const COLS: &str = "id,chain,root,payer,to_address,amount,account,work,name,words,state,reason,began,months,end_month,last_month,paid_at,missed,tx,seen,project,company";
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, chain: r.get::<_, i64>(1)? as u64, root: r.get(2)?, payer: r.get(3)?, to: r.get(4)?, amount: r.get(5)?, account: r.get(6)?, work: r.get(7)?, name: r.get(8)?, words: r.get(9)?, state: r.get(10)?, reason: r.get(11)?, began: r.get(12)?, months: r.get(13)?, end: r.get(14)?, last: r.get(15)?, paid: r.get(16)?, missed: r.get(17)?, tx: r.get(18)?, seen: r.get(19)?, project: r.get(20)?, company: r.get(21)? }) }
 fn get(app: &App, wh: &str, p: impl rusqlite::Params) -> Vec<Sub> { app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM subs WHERE {wh}"))?; let r = s.query_map(p, row)?.collect(); r }).unwrap_or_default() }
-fn told(app: &App, s: &Sub) { app.bus.me(&s.account, "sub", json!({"id": s.id, "root": s.root})); app.bus.say(format!("author:{}", s.root), "author", json!({"root": s.root})) }
+fn told(app: &App, s: &Sub) { app.bus.me(&s.account, "sub", json!({"id": s.id, "root": s.root})); for r in [Some(&s.root), s.company.as_ref()].into_iter().flatten() { app.bus.say(format!("author:{r}"), "author", json!({"root": r})) } }
 fn put(app: &App, s: &Sub, state: &str, reason: Option<&str>) { let _ = app.db.run(|c| c.execute("UPDATE subs SET state=?, reason=? WHERE id=?", params![state, reason, s.id])); told(app, s) }
-fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "name": s.project.as_deref().and_then(|p| projects::title(app, p)).or_else(|| identity::kept(app, &s.root).and_then(|a| a.0.name)), "state": what, "amount": s.amount})) }
+fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "name": s.project.as_deref().and_then(|p| projects::title(app, p)).or_else(|| company::title(app, &s.root)).or_else(|| identity::kept(app, &s.root).and_then(|a| a.0.name)), "state": what, "amount": s.amount})) }
 /// A project that is done takes no more, as far as this site goes. The author can end the plans
-/// on the chain in one go; until then each reader is told how to.
-pub fn closed(app: &App, project: &str) { for s in get(app, "project=? AND state='active'", [project]) { put(app, &s, "stopped", Some("closed")); say(app, &s, "closed") } }
+/// on the chain in one go, a company by its proposal; until then each reader is told how to.
+pub fn closed_for(app: &App, wh: &str, k: &str, why: &str) { for s in get(app, &format!("{wh} AND state='active'"), [k]) { put(app, &s, "stopped", Some(why)); say(app, &s, why) } }
+/// The plans that still stand on the chain: their names and what each brings a month.
+pub fn standing(app: &App, wh: &str, k: &str) -> Vec<(String, u128)> { get(app, &format!("{wh} AND state IN ('active','stopped') AND end_month>=?2"), params![k, month_of(now())]).into_iter().map(|s| (s.id, s.amount.parse().unwrap_or(0))).collect() }
 fn paid(s: &Sub) -> support::Paid<'_> { support::Paid { plan: &s.id, chain: s.chain, root: &s.root, payer: &s.payer, to: &s.to, work: s.work.as_deref(), project: s.project.as_deref(), account: &s.account, name: &s.name, words: &s.words, seen: &s.seen } }
 /// From when the author can take the next month, if there is one.
 fn due(s: &Sub) -> Option<i64> { let at = start_of(s.last + 1).max(s.paid + APART).max(start_of(month_of(now()))); (month_of(at) <= s.end).then_some(at) }
@@ -128,16 +130,16 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     let root = q.root.to_lowercase();
     let payer = parse_address(&q.payer).ok_or_else(|| err::form("payer"))?;
     if !(1..=12).contains(&q.months) { return Err(err::form("months")) }
-    let author = match support::payable(&app, &root, q.work.as_deref(), q.project.as_deref()).await? { Ok((a, _)) => a, Err(v) => return Err(ApiError::new(409, "E_NOT_NOW", v["no"].as_str().unwrap_or(""))) };
-    let asked = match q.project.as_deref() { Some(p) => projects::load(&app, p).and_then(|p| p.price), None => price(&app, &root) }.ok_or_else(|| err::coded(409, "E_NO_PRICE"))?;
+    let payee = match support::payable(&app, &root, q.work.as_deref(), q.project.as_deref()).await? { Ok(x) => x, Err(v) => return Err(ApiError::new(409, "E_NOT_NOW", v["no"].as_str().unwrap_or(""))) };
+    let asked = match q.project.as_deref() { Some(p) => projects::load(&app, p).and_then(|p| p.price), None => company::load(&app, &root).map_or_else(|| price(&app, &root), |c| c.price) }.ok_or_else(|| err::coded(409, "E_NO_PRICE"))?;
     if asked != q.amount { return Err(err::coded(409, "E_PRICE")) }
-    let to = author.payout.as_ref().map(|p| p.address.clone()).ok_or_else(|| err::missing("address"))?;
+    let to = payee.to;
     if to == payer { return Err(err::form("yourself")) }
     if !get(&app, "root=? AND payer=? AND project IS ? AND (state='active' OR state='opening' AND tx<>'' AND began>?)", params![root, payer, q.project, now() - 3600]).is_empty() { return Err(err::coded(409, "E_SUBSCRIBED")) }
     let salt = format!("0x{}", hex_encode(&random::<32>()?));
     let id = name_of(&payer, &salt);
     let work = q.work.filter(|_| q.project.is_none()).filter(|w| works::author_of(&app, w).as_deref() == Some(&root));
-    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,months,seen,project) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?)", params![id, q.chain as i64, root, payer, to, asked, a, work, clean(&q.name, 30), clean(&q.words, 140), now(), q.months, support::seen(q.quiet), q.project]))?;
+    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,months,seen,project,company) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?,?)", params![id, q.chain as i64, root, payer, to, asked, a, work, clean(&q.name, 30), clean(&q.words, 140), now(), q.months, support::seen(q.quiet), q.project, payee.company]))?;
     Ok(Json(json!({"id": id, "salt": salt, "to": checksum(&to), "amount": asked, "months": q.months})))
 }
 fn own(app: &App, a: &str, id: &str) -> Api<Sub> { get(app, "id=? AND account=?", [id, a]).into_iter().next().ok_or_else(|| err::missing("subscription")) }
@@ -206,9 +208,9 @@ async fn take(app: &Arc<App>, c: &ChainCtx, at: &str, s: &Sub, x: &Seen) -> Resu
             // Another plan than was handed out is nobody's here: the page made it up, or the reader did.
             if s.state != "opening" || addr(&x.topics[2]) != s.payer || addr(&x.topics[3]) != s.to || word(0).to_string() != s.amount || end - first + 1 != s.months { return Ok(()) }
             let t = c.rpc.block_time(x.block).await?;
-            let shut = s.project.as_deref().is_some_and(|p| projects::load(app, p).is_none_or(|p| !p.open || p.hidden.is_some()));
+            let shut = s.project.as_deref().is_some_and(|p| projects::load(app, p).is_none_or(|p| !p.open || p.hidden.is_some())) || s.company.as_deref().is_some_and(|c| company::load(app, c).is_none_or(|c| c.state != "open"));
             app.db.run(|d| d.execute("UPDATE subs SET state=?, reason=?, began=?, end_month=?, last_month=?, paid_at=?, tx=? WHERE id=?", params![if shut { "stopped" } else { "active" }, shut.then_some("closed"), t, end, first - 1, t, x.tx, s.id]))?;
-            for h in identity::kept(app, &s.root).map(|a| a.0.here).unwrap_or_default() { notice(app, &h, "subscribed", json!({"name": s.name, "words": s.words, "amount": s.amount, "project": s.project, "from": (!s.name.is_empty()).then_some(&s.account)})) }
+            for h in company::hears(app, &s.root, s.project.as_deref()) { notice(app, &h, "subscribed", json!({"name": s.name, "words": s.words, "amount": s.amount, "project": s.project, "firm": company::firm(app, &s.root), "from": (!s.name.is_empty()).then_some(&s.account)})) }
         }
         1 => {
             let m = word(0) as i64;
@@ -249,18 +251,19 @@ fn over(app: &App, s: &Sub, author: bool) {
 fn turn(app: &App) {
     let m = month_of(now());
     let mut by: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
-    for s in get(app, "state='active'", []) { by.entry(s.root.clone()).or_default().push(s) }
+    for s in get(app, "state='active'", []) { by.entry(s.company.clone().unwrap_or_else(|| s.root.clone())).or_default().push(s) }
     for (root, l) in by {
-        let Some((a, _, _)) = identity::kept(app, &root) else { continue };
+        // Who comes for the money, and where it goes: the author, or the people of the company.
+        let (here, to, firm) = match company::load(app, &root) { Some(c) => (company::people(app, &root), Some(c.ledger), true), None => { let Some((a, _, _)) = identity::kept(app, &root) else { continue }; (a.here, if a.moved.is_some() { None } else { a.payout.map(|p| p.address) }, false) } };
         let (mut open, enough) = (0, support::is_enough(app, &root));
         for s in &l {
             if m > s.end { put(app, s, "ended", None); say(app, s, "ended") }
-            else if a.moved.is_some() || a.payout.as_ref().map(|p| p.address.as_str()) != Some(&s.to) { put(app, s, "stopped", Some("moved")); say(app, s, "moved") }
+            else if to.as_ref() != Some(&s.to) { put(app, s, "stopped", Some("moved")); say(app, s, "moved") }
             else if s.missed != 0 && s.missed < m && s.last < s.missed { put(app, s, "stopped", Some(s.reason.as_deref().unwrap_or("short"))); say(app, s, "stopped") }
             else if s.last < m && s.missed != m && (s.project.is_some() || !enough) && due(s).is_some_and(|t| t <= now()) { open += 1 }
         }
         let step = if civil(now()).2 >= REMIND { 2 } else { 1 };
-        if open > 0 && app.db.run(|c| c.execute("INSERT OR IGNORE INTO called VALUES(?,?,?)", params![root, m, step])).unwrap_or(0) > 0 { for h in &a.here { notice(app, h, "collect", json!({"step": step, "n": open})) } }
+        if open > 0 && app.db.run(|c| c.execute("INSERT OR IGNORE INTO called VALUES(?,?,?)", params![root, m, step])).unwrap_or(0) > 0 { for h in &here { notice(app, h, "collect", json!({"step": step, "n": open, "company": firm.then_some(&root), "name": company::title(app, &root)})) } }
     }
 }
 
@@ -272,18 +275,32 @@ pub async fn owing(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     let root = identity::root_of(&app, &a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR"))?;
     let who = identity::kept(&app, &root).map(|x| x.0);
     let to = who.as_ref().and_then(|x| x.payout.as_ref()).map(|p| p.address.clone());
-    let (m, enough, verified) = (month_of(now()), support::is_enough(&app, &root), bindings::joined(&app, &root));
+    let (enough, verified) = (support::is_enough(&app, &root), bindings::joined(&app, &root));
+    let l = get(&app, &format!("root=? AND company IS NULL AND {OWED}"), params![root, month_of(now())]);
+    Ok(Json(json!({"to": to, "enough": enough, "verified": verified, "ends": start_of(month_of(now()) + 1), "chains": owed(&app, l, to.as_ref(), enough, true)})))
+}
+/// The same for a company, whose people come for it, whoever of them is signed in here: the
+/// contract asks the company who they are. Names are for those it has told this site of.
+pub async fn owing_to(State(app): S, Maybe(me): Maybe, Path(a): Path<String>) -> Api<Json<Value>> {
+    let c = company::lately(&app, &a.to_lowercase(), 5).await.map_err(|_| err::missing("company"))?;
+    let l = get(&app, &format!("company=? AND {OWED}"), params![c.address, month_of(now())]);
+    let names = me.is_some_and(|m| company::is_member(&app, &c.address, &m));
+    Ok(Json(json!({"to": c.ledger, "company": c.address, "enough": false, "verified": c.state == "open", "ends": start_of(month_of(now()) + 1), "chains": if c.state == "open" { owed(&app, l, Some(&c.ledger), false, names) } else { vec![] }})))
+}
+const OWED: &str = "(state='active' OR last_month=? AND state<>'opening' OR state='stopped' AND reason='closed') ORDER BY began";
+fn owed(app: &App, l: Vec<Sub>, to: Option<&String>, enough: bool, names: bool) -> Vec<Value> {
+    let m = month_of(now());
     let mut v: BTreeMap<u64, Value> = BTreeMap::new();
     let mut later: BTreeMap<(u64, i64), (i64, u128)> = BTreeMap::new();
     let mut had: BTreeMap<u64, (i64, u128)> = BTreeMap::new();
     let sum = |s: &Sub| s.amount.parse::<u128>().unwrap_or(0);
-    for s in get(&app, "root=? AND (state='active' OR last_month=? AND state<>'opening' OR state='stopped' AND reason='closed') ORDER BY began", params![root, m]) {
+    for s in l {
         let e = v.entry(s.chain).or_insert_with(|| json!({"now": [], "short": [], "still": []}));
-        let one = json!({"id": s.id, "name": (!s.name.is_empty()).then_some(&s.name), "amount": s.amount, "project": s.project.as_deref().and_then(|p| projects::title(&app, p)), "reason": s.reason});
+        let one = json!({"id": s.id, "name": (names && !s.name.is_empty()).then_some(&s.name), "amount": s.amount, "project": s.project.as_deref().and_then(|p| projects::title(app, p)), "reason": s.reason});
         let mut add = |k: &str| if let Some(l) = e[k].as_array_mut() { l.push(one.clone()) };
         if s.last == m { let x = had.entry(s.chain).or_default(); x.0 += 1; x.1 += sum(&s) }
         if s.state == "stopped" && s.reason.as_deref() == Some("closed") { add("still"); continue }
-        if s.state != "active" || Some(&s.to) != to.as_ref() { continue }
+        if s.state != "active" || Some(&s.to) != to { continue }
         let Some(t) = due(&s) else { continue };
         if t > now() { if s.last < m { let x = later.entry((s.chain, t.div_euclid(86400) + 1)).or_default(); x.0 += 1; x.1 += sum(&s) } }
         // Enough is about the author; a project is closed on its own.
@@ -292,13 +309,13 @@ pub async fn owing(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     }
     for ((c, day), (n, x)) in later { if let Some(e) = v.get_mut(&c) { if e["later"].is_null() { e["later"] = json!([]) } if let Some(l) = e["later"].as_array_mut() { l.push(json!({"at": day * 86400, "n": n, "sum": x.to_string()})) } } }
     for (c, (n, x)) in had { if let Some(e) = v.get_mut(&c) { e["had"] = json!({"n": n, "sum": x.to_string()}) } }
-    Ok(Json(json!({"to": to, "enough": enough, "verified": verified, "ends": start_of(m + 1), "chains": v.into_iter().map(|(c, mut e)| { e["chain"] = json!(c); e }).collect::<Vec<_>>()})))
+    v.into_iter().map(|(c, mut e)| { e["chain"] = json!(c); e }).collect()
 }
 
 // ---------- the reader's own list
 
 pub async fn mine(State(app): S, Me(a): Me) -> Api<Json<Value>> {
-    let v: Vec<Value> = get(&app, "account=? AND (state<>'opening' OR tx<>'' AND began>?) ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a, now() - 3600]).iter().map(|s| json!({"id": s.id, "chain": s.chain, "root": s.root, "name": identity::kept(&app, &s.root).and_then(|x| x.0.name), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
+    let v: Vec<Value> = get(&app, "account=? AND (state<>'opening' OR tx<>'' AND began>?) ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a, now() - 3600]).iter().map(|s| json!({"id": s.id, "chain": s.chain, "root": s.root, "name": company::title(&app, &s.root).or_else(|| identity::kept(&app, &s.root).and_then(|x| x.0.name)), "company": s.company.as_deref().map(|c| company::brief(&app, c)), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
     Ok(Json(json!({"subs": v})))
 }
 /// Ends it here at once: this site no longer offers it to the author. The plan itself ends on the

@@ -47,6 +47,9 @@ export const openOf = t => '0xf8fe4493' + hx(t.salt) + pad(t.to) + word(t.amount
 export const openPermitOf = (t, p) => '0x2bc175ab' + hx(t.salt) + pad(t.to) + word(t.amount) + word(t.months) + word(p.value) + word(p.deadline) + word(p.v) + p.r + p.s;
 export const approveOf = (to, units) => '0x095ea7b3' + pad(to) + word(units), chargeOf = l => '0xd66062ee' + list(l), cancelOf = l => '0xbdccc3f4' + list(l);
 export const CHARGED = '0x1acf103236c1f9ea218f4f6eb7e6699cf96b9bc3403fe19e4e0792545cfaf613', MISSED = '0x8860b7f8bd39c9adaff44e5040fd919e77e95f198571f00a1337745681032479';
+/* 这个地址此刻是不是这家公司的股东或在任经理人 */
+const sign4 = t => '0x' + K.hex(K.keccak256(new TextEncoder().encode(t))).slice(0, 8);
+export const belongs = async (c, firm, a) => { const [h, m] = await Promise.all(['holds(address)', 'managerOf(address)'].map(f => rpc(c, 'eth_call', [{ to: firm, data: sign4(f) + pad(a) }, 'latest']))); return [h, m].some(x => BigInt(x.slice(0, 66)) === 1n); };
 export const headOf = async c => parseInt(await rpc(c, 'eth_blockNumber', []), 16);
 export const nonceOf = async (c, a, at = 'pending') => parseInt(await rpc(c, 'eth_getTransactionCount', [a, at]), 16);
 /* 那一笔没了：它那个序号已经被别的交易用掉，又找不到对应的转账，才交回 lost。节点不认得编号不算数，走私有通道的、加速过的都会这样。

@@ -36,14 +36,14 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(c: &Config) -> Result<Kernel> {
         let seal = crypto::RecordCipher::new(&c.secret_bytes().unwrap_or_default());
-        let with: Vec<_> = c.chains.iter().filter_map(|x| x.shop_from.map(|f| (x, f))).collect();
-        if with.is_empty() { return Ok(Kernel { cfg: None, store: None, snaps: RwLock::default(), funds: Mutex::default(), seal }) }
+        if c.shops.is_empty() { return Ok(Kernel { cfg: None, store: None, snaps: RwLock::default(), funds: Mutex::default(), seal }) }
         let dir = c.data.join("shops");
         std::fs::create_dir_all(&dir)?;
         let q = |s: &str| json!(s).to_string();
         let mut t = format!("data_dir = {}\nweb_dir = {}\nsite_origin = {}\nsecret = {}\n", q(&dir.to_string_lossy()), q(&dir.to_string_lossy()), q(&c.origin), q(&c.secret));
-        for (x, from) in &with {
-            t += &format!("[chains.c{}]\nid = {}\nname = {}\nname_zh = {}\nshort = {}\nshort_zh = {}\nexplorer = {}\nusdc = {}\nlogs = {}\nrpc = {}\nboard_from = {from}\nlogic_from = {from}\nconfirmations = {}\n", x.id, x.id, q(&x.name_en), q(&x.name), q(&x.name_en), q(&x.name), q(if x.explorer.is_empty() { "https://example.org" } else { &x.explorer }), q(&x.usdc), json!(x.logs), json!(x.rpc), x.confirmations);
+        for x in &c.shops {
+            let from = x.from.map(|f| format!("board_from = {f}\nlogic_from = {f}\n")).unwrap_or_default();
+            t += &format!("[chains.c{}]\nid = {}\nname = {}\nname_zh = {}\nshort = {}\nshort_zh = {}\nexplorer = {}\nusdc = {}\nlogs = {}\nrpc = {}\n{from}confirmations = {}\n", x.id, x.id, q(&x.name_en), q(&x.name), q(&x.name_en), q(&x.name), q(if x.explorer.is_empty() { "https://example.org" } else { &x.explorer }), q(&x.usdc), json!(x.logs), json!(x.rpc), x.confirmations);
         }
         let mut m = Market::parse(&t).map_err(|e| anyhow!("the trading kernel's configuration: {e:#}"))?;
         m.guild.address = c.guild.address.clone();
@@ -230,10 +230,12 @@ pub async fn save(State(app): S, Me(a): Me, Path(root): Path<String>, Json(q): J
 }
 /// Whether an address has published anything on the guilds' registry: a mistyped one has not.
 async fn published(app: &App, g: &str) -> Api<bool> {
+    use akhuzan_market::rpc::{http_client, Rpc};
     let Some(m) = &app.shop.cfg else { return Ok(false) };
+    let http = http_client(std::time::Duration::from_secs(12)).map_err(|e| err::unread(e.to_string()))?;
     for c in &m.chains {
-        let Some(x) = app.chain(c.id) else { continue };
-        let l = x.logs.logs(&x.rpc, &json!({"address": consts::REGISTRY, "topics": [null, identity::topic(g)]}), x.cfg.shop_from.unwrap_or(0), x.rpc.block_number().await.map_err(|e| err::unread(e.to_string()))?).await.map_err(|e| err::unread(e.to_string()))?;
+        let (rpc, logs) = (Rpc::new(http.clone(), c.rpc.clone()), Rpc::new(http.clone(), c.logs.clone()));
+        let l = logs.logs(&rpc, &json!({"address": consts::REGISTRY, "topics": [null, identity::topic(g)]}), c.logic_from.min(c.board_from), rpc.block_number().await.map_err(|e| err::unread(e.to_string()))?).await.map_err(|e| err::unread(e.to_string()))?;
         if !l.is_empty() { return Ok(true) }
     }
     Ok(false)

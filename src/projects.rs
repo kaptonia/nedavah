@@ -1,11 +1,12 @@
 //! A project puts some of an author's own works under one purpose. What is paid to it goes to the
-//! same address as everything else the author receives; the books here keep it apart.
+//! same address as everything else the author receives, or, when a company has agreed to it, to
+//! that company's ledger; the books here keep it apart.
 use crate::db::now;
 use crate::error::{self as err, Api};
 use crate::resolve::clean;
 use crate::support::{payable, TRANSFER};
 use crate::web::{limit, Maybe, Me, Visitor, S};
-use crate::{accounts, bindings, identity, monthly, works, App};
+use crate::{accounts, bindings, company, identity, monthly, works, App};
 use akhuzan_market::crypto::{hex_encode, random};
 use akhuzan_market::eth::parse_address;
 use axum::body::Bytes;
@@ -16,19 +17,21 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub struct Project { pub id: String, pub root: String, pub title: String, about: String, purpose: String, cover: Option<String>, works: Vec<String>, pub price: Option<String>, pub open: bool, at: i64, pub hidden: Option<String> }
-const COLS: &str = "id,root,title,about,purpose,cover,works,price,open,at,hidden";
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> { Ok(Project { id: r.get(0)?, root: r.get(1)?, title: r.get(2)?, about: r.get(3)?, purpose: r.get(4)?, cover: r.get(5)?, works: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), price: r.get(7)?, open: r.get(8)?, at: r.get(9)?, hidden: r.get(10)? }) }
+pub struct Project { pub id: String, pub root: String, pub title: String, pub about: String, pub purpose: String, cover: Option<String>, works: Vec<String>, pub price: Option<String>, pub open: bool, at: i64, pub hidden: Option<String>, pub company: Option<String>, /// `draft` until the company has agreed; `done` ended by its author, `ended` by the company.
+    pub stage: String, pub version: String }
+const COLS: &str = "id,root,title,about,purpose,cover,works,price,open,at,hidden,company,stage,version";
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> { Ok(Project { id: r.get(0)?, root: r.get(1)?, title: r.get(2)?, about: r.get(3)?, purpose: r.get(4)?, cover: r.get(5)?, works: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), price: r.get(7)?, open: r.get(8)?, at: r.get(9)?, hidden: r.get(10)?, company: r.get(11)?, stage: r.get(12)?, version: r.get(13)? }) }
 pub fn load(app: &App, id: &str) -> Option<Project> { app.db.run(|c| c.query_row(&format!("SELECT {COLS} FROM projects WHERE id=?"), [id], row).optional()).ok().flatten() }
-/// A project is here while it is not taken down and its author is verified.
-fn here(app: &App, p: &Project) -> bool { p.hidden.is_none() && bindings::joined(app, &p.root) }
+/// A project is here while it is no draft, not taken down and its author is verified.
+fn here(app: &App, p: &Project) -> bool { p.stage != "draft" && p.hidden.is_none() && bindings::joined(app, &p.root) }
 pub fn title(app: &App, id: &str) -> Option<String> { load(app, id).filter(|p| here(app, p)).map(|p| p.title) }
 fn say(app: &App, root: &str) { app.bus.say(format!("author:{root}"), "author", json!({"root": root})) }
+fn tell(app: &App, p: &Project) { say(app, &p.root); if let Some(c) = &p.company { say(app, c) } }
 
 /// What a list shows. Without a cover of its own a project wears that of its newest work.
 fn brief(app: &App, p: &Project) -> Value {
     let cover = p.cover.as_ref().map(|c| format!("/avatars/{c}.jpg")).or_else(|| gathered(app, p).iter().find_map(|w| w["thumb"].as_str().or(w["picture"].as_str()).map(str::to_string)));
-    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "price": p.price, "open": p.open, "at": p.at})
+    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "price": p.price, "open": p.open, "at": p.at, "stage": p.stage, "company": p.company.as_deref().map(|c| company::brief(app, c))})
 }
 /// Its works, newest first; one that is no longer on the site, or no longer this author's, is left out.
 fn gathered(app: &App, p: &Project) -> Vec<Value> {
@@ -38,88 +41,152 @@ fn gathered(app: &App, p: &Project) -> Vec<Value> {
     v
 }
 pub fn brief_of(app: &App, id: &str) -> Option<Value> { load(app, id).filter(|p| here(app, p)).map(|p| brief(app, &p)) }
-pub fn of_root(app: &App, root: &str) -> Vec<Value> {
+/// `own` is for the author: with the drafts a company has yet to agree to.
+pub fn of_root(app: &App, root: &str, own: bool) -> Vec<Value> {
     let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects WHERE root=? AND hidden IS NULL ORDER BY open DESC, at DESC LIMIT 100"))?; let r = s.query_map([root], row)?.collect(); r }).unwrap_or_default();
-    v.iter().filter(|p| here(app, p)).map(|p| { let mut x = brief(app, p); x["count"] = json!(gathered(app, p).len()); x }).collect()
+    v.iter().filter(|p| here(app, p) || own && p.stage == "draft").map(|p| { let mut x = brief(app, p); x["count"] = json!(gathered(app, p).len()); if p.stage == "draft" { x["act"] = json!(company::act_of(app, &p.id)) } x }).collect()
 }
+/// The projects a company agreed to, those that ended among them.
+pub fn of_company(app: &App, a: &str) -> Vec<String> { app.db.run(|c| { let mut s = c.prepare("SELECT id FROM projects WHERE company=? AND stage<>'draft' ORDER BY open DESC, at DESC LIMIT 200")?; let r = s.query_map([a], |r| r.get(0))?.collect(); r }).unwrap_or_default() }
+pub fn shown_of_company(app: &App, a: &str) -> Vec<Value> { of_company(app, a).iter().filter_map(|i| load(app, i)).filter(|p| here(app, p)).map(|p| { let mut x = brief(app, &p); x["count"] = json!(gathered(app, &p).len()); x["author"] = works::face_of(app, &p.root); x }).collect() }
 /// Every project that takes support now, for the home page. In no order that means anything: the
 /// page turns them round by the day.
 pub async fn all(State(app): S, h: axum::http::HeaderMap) -> Api<axum::response::Response> {
-    let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects WHERE open=1 AND hidden IS NULL ORDER BY at DESC LIMIT 500"))?; let r = s.query_map([], row)?.collect(); r })?;
+    let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects WHERE open=1 AND stage='on' AND hidden IS NULL ORDER BY at DESC LIMIT 500"))?; let r = s.query_map([], row)?.collect(); r })?;
     Ok(works::tagged(&h, json!({"projects": v.iter().filter(|p| here(&app, p)).map(|p| { let mut x = brief(&app, p); x["count"] = json!(gathered(&app, p).len()); x["works"] = json!(p.works); x["author"] = works::face_of(&app, &p.root); x }).collect::<Vec<_>>()})))
 }
 /// The works of a project that are on the site.
 pub fn works_of(app: &App, id: &str) -> Vec<Value> { load(app, id).filter(|p| here(app, p)).map(|p| gathered(app, &p)).unwrap_or_default() }
 /// The projects a work belongs to.
 pub fn of_work(app: &App, work: &str, root: &str) -> Vec<Value> {
-    let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects p WHERE root=? AND hidden IS NULL AND EXISTS(SELECT 1 FROM json_each(p.works) WHERE value=?) ORDER BY open DESC, at DESC LIMIT 5"))?; let r = s.query_map([root, work], row)?.collect(); r }).unwrap_or_default();
+    let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects p WHERE root=? AND hidden IS NULL AND stage<>'draft' AND EXISTS(SELECT 1 FROM json_each(p.works) WHERE value=?) ORDER BY open DESC, at DESC LIMIT 5"))?; let r = s.query_map([root, work], row)?.collect(); r }).unwrap_or_default();
     v.iter().map(|p| brief(app, p)).collect()
 }
 
 pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Api<Json<Value>> {
     let p = load(&app, &id).filter(|p| p.hidden.as_deref() != Some("author")).ok_or_else(|| err::missing("project"))?;
     if let Some(rule) = &p.hidden { return Ok(Json(json!({"id": id, "hidden": rule}))) }
-    if !here(&app, &p) { return Ok(Json(json!({"id": id, "hidden": "unverified"}))) }
     let own = me.as_deref().is_some_and(|m| identity::root_of(&app, m).as_deref() == Some(&p.root));
+    if p.stage == "draft" && !own { return Err(err::missing("project")) }
+    if p.stage != "draft" && !here(&app, &p) { return Ok(Json(json!({"id": id, "hidden": "unverified"}))) }
+    let member = p.company.as_deref().zip(me.as_deref()).is_some_and(|(c, m)| company::is_member(&app, c, m));
     let mut v = brief(&app, &p);
     v["works"] = json!(gathered(&app, &p));
     v["author"] = works::author_json(&app, &p.root);
-    v["supporters"] = json!(crate::backers::of_project(&app, &id, &p.root, me.as_deref()));
+    v["supporters"] = json!(crate::backers::of_project(&app, &id, own || member, me.as_deref()));
     v["mine"] = json!(own);
-    if own { v["money"] = money(&app, &id)? }
+    v["member"] = json!(member);
+    if p.company.is_some() { v["proposal"] = json!(company::agreed(&app, &id)); if own || member { v["act"] = json!(company::act_of(&app, &id)) } }
+    if own || member { v["money"] = money(&app, &id)? }
     Ok(Json(v))
 }
 
 // ---------- the author's side
 
 #[derive(Deserialize)]
-pub struct Write { title: String, #[serde(default)] about: String, #[serde(default)] purpose: String, cover: Option<String>, works: Vec<String>, price: Option<String> }
-fn text(s: &str, most: usize) -> String { s.lines().map(|l| clean(l, most)).collect::<Vec<_>>().join("\n").trim().chars().take(most).collect() }
-struct Clean { title: String, about: String, purpose: String, cover: Option<String>, works: String, price: Option<String> }
-fn check(app: &App, root: &str, q: Write) -> Api<Clean> {
+pub struct Write { title: String, #[serde(default)] about: String, #[serde(default)] purpose: String, cover: Option<String>, works: Vec<String>, price: Option<String>, company: Option<String>, page: Option<Page>, #[serde(default)] lang: String }
+/// The company's own page, for a company that has none yet.
+#[derive(Deserialize)]
+pub struct Page { name: String, #[serde(default)] about: String, price: Option<String> }
+pub fn text(s: &str, most: usize) -> String { s.lines().map(|l| clean(l, most)).collect::<Vec<_>>().join("\n").trim().chars().take(most).collect() }
+struct Clean { title: String, about: String, purpose: String, cover: Option<String>, works: Vec<String>, price: Option<String> }
+fn check(app: &App, root: &str, q: &Write) -> Api<Clean> {
     let title = clean(&q.title, 40);
     if title.is_empty() { return Err(err::form("title")) }
     if q.works.len() > 100 { return Err(err::form("works")) }
     let mut w = vec![];
-    for x in q.works { if works::author_of(app, &x).as_deref() != Some(root) { return Err(err::coded(403, "E_NOT_YOURS")) } if !w.contains(&x) { w.push(x) } }
+    for x in &q.works { if works::author_of(app, x).as_deref() != Some(root) { return Err(err::coded(403, "E_NOT_YOURS")) } if !w.contains(x) { w.push(x.clone()) } }
     if let Some(c) = &q.cover { if app.db.run(|d| d.query_row("SELECT 1 FROM images WHERE sha=?", [c], |_| Ok(())).optional())?.is_none() { return Err(err::form("cover")) } }
-    Ok(Clean { title, about: text(&q.about, 1000), purpose: text(&q.purpose, 300), cover: q.cover, works: json!(w).to_string(), price: monthly::priced(q.price)? })
+    Ok(Clean { title, about: text(&q.about, 1000), purpose: text(&q.purpose, 300), cover: q.cover.clone(), works: w, price: monthly::priced(q.price.clone())? })
 }
 fn author(app: &App, a: &str) -> Api<String> { identity::root_of(app, a).filter(|r| bindings::joined(app, r)).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR")) }
 fn own(app: &App, a: &str, id: &str) -> Api<Project> { let p = load(app, id).filter(|p| p.hidden.as_deref() != Some("author")).ok_or_else(|| err::missing("project"))?; if author(app, a)? != p.root { return Err(err::forbidden("not the author")) } Ok(p) }
+fn put(app: &App, id: &str, root: &str, c: &Clean, company: Option<&str>) -> Api<()> {
+    let stage = if company.is_some() { "draft" } else { "on" };
+    app.db.run(|d| d.execute("INSERT INTO projects(id,root,title,about,purpose,cover,works,price,open,at,company,stage) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO UPDATE SET title=?3,about=?4,purpose=?5,cover=?6,works=?7,price=?8,open=?9,company=?11,stage=?12", params![id, root, c.title, c.about, c.purpose, c.cover, json!(c.works).to_string(), c.price, company.is_none(), now(), company, stage]))?;
+    Ok(())
+}
+/// Writes the proposal a draft waits for. A company that is none leaves no draft behind.
+async fn ask(app: &Arc<App>, a: &str, id: &str, to: &str, page: Option<Page>, en: bool) -> Api<String> {
+    let page = page.map(|p| company::page_of(&p.name, &p.about, p.price)).transpose()?;
+    let p = load(app, id).ok_or_else(|| err::missing("project"))?;
+    company::begin(app, a, to, &p, page, en).await
+}
+fn payee(q: &Write) -> Api<Option<String>> { q.company.as_deref().map(|c| parse_address(c.trim()).ok_or_else(|| err::form("company"))).transpose() }
 pub async fn make(State(app): S, Me(a): Me, Json(q): Json<Write>) -> Api<Json<Value>> {
     limit(&app, &a, "project", 10)?;
     let root = author(&app, &a)?;
-    let c = check(&app, &root, q)?;
+    let (c, to) = (check(&app, &root, &q)?, payee(&q)?);
     if app.db.run(|d| d.query_row("SELECT count(*) FROM projects WHERE root=? AND hidden IS NULL", [&root], |r| r.get::<_, i64>(0)))? >= 100 { return Err(err::form("too many")) }
     let id = hex_encode(&random::<8>()?);
-    app.db.run(|d| d.execute("INSERT INTO projects(id,root,title,about,purpose,cover,works,price,open,at) VALUES(?,?,?,?,?,?,?,?,1,?)", params![id, root, c.title, c.about, c.purpose, c.cover, c.works, c.price, now()]))?;
+    put(&app, &id, &root, &c, to.as_deref())?;
+    if let Some(t) = &to { if let Err(e) = ask(&app, &a, &id, t, q.page, q.lang == "en").await { app.db.run(|d| d.execute("DELETE FROM projects WHERE id=? AND stage='draft'", [&id]))?; return Err(e) } }
     say(&app, &root);
     Ok(Json(json!({"id": id})))
 }
 pub async fn edit(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Json<Write>) -> Api<Json<Value>> {
     limit(&app, &a, "project", 10)?;
     let p = own(&app, &a, &id)?;
-    let c = check(&app, &p.root, q)?;
-    app.db.run(|d| d.execute("UPDATE projects SET title=?,about=?,purpose=?,cover=?,works=?,price=? WHERE id=?", params![c.title, c.about, c.purpose, c.cover, c.works, c.price, id]))?;
-    say(&app, &p.root);
+    let (c, to) = (check(&app, &p.root, &q)?, payee(&q)?);
+    match (p.stage.as_str(), &p.company) {
+        // Nobody has agreed to it yet, so everything may change, whom the money goes to among it.
+        ("draft", _) => {
+            match &to {
+                Some(t) => { let was = (p.company.clone(), Clean { title: p.title.clone(), about: p.about.clone(), purpose: p.purpose.clone(), cover: p.cover.clone(), works: p.works.clone(), price: p.price.clone() }); put(&app, &id, &p.root, &c, Some(t))?; if let Err(e) = ask(&app, &a, &id, t, q.page, q.lang == "en").await { put(&app, &id, &p.root, &was.1, was.0.as_deref())?; return Err(e) } if p.company.as_deref() != Some(t) { company::drop_acts(&app, &id, Some(t)) } }
+                None => { put(&app, &id, &p.root, &c, None)?; company::drop_acts(&app, &id, None) }
+            }
+        }
+        // The company agreed to these words; the works in it are the author's to choose.
+        (_, Some(t)) => {
+            if to.as_ref() != Some(t) || c.title != p.title || c.about != p.about || c.purpose != p.purpose || c.price != p.price { return Err(err::coded(409, "E_BY_COMPANY")) }
+            app.db.run(|d| d.execute("UPDATE projects SET cover=?,works=? WHERE id=?", params![c.cover, json!(c.works).to_string(), id]))?;
+        }
+        _ => {
+            if to.is_some() { return Err(err::coded(409, "E_NEW_PROJECT")) }
+            app.db.run(|d| d.execute("UPDATE projects SET title=?,about=?,purpose=?,cover=?,works=?,price=? WHERE id=?", params![c.title, c.about, c.purpose, c.cover, json!(c.works).to_string(), c.price, id]))?;
+        }
+    }
+    tell(&app, &p);
     Ok(Json(json!({"id": id})))
 }
 #[derive(Deserialize)]
 pub struct Turn { open: bool }
+/// A project a company agreed to is ended by its author for good; one of the author's own can be
+/// opened again.
 pub async fn turn(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Json<Turn>) -> Api<Json<Value>> {
     let p = own(&app, &a, &id)?;
-    app.db.run(|d| d.execute("UPDATE projects SET open=? WHERE id=?", params![q.open, id]))?;
-    if !q.open { monthly::closed(&app, &id) }
-    say(&app, &p.root);
+    if p.company.is_some() { if q.open || p.stage != "on" { return Err(err::coded(409, "E_BY_COMPANY")) } app.db.run(|d| d.execute("UPDATE projects SET open=0, stage='done' WHERE id=?", [&id]))?; }
+    else { app.db.run(|d| d.execute("UPDATE projects SET open=? WHERE id=?", params![q.open, id]))?; }
+    if !q.open { monthly::closed_for(&app, "project=?", &id, "closed") }
+    tell(&app, &p);
     Ok(Json(json!({"open": q.open})))
 }
 pub async fn withdraw(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<Value>> {
     let p = own(&app, &a, &id)?;
+    if p.company.is_some() && p.stage != "draft" { return Err(err::coded(409, "E_BY_COMPANY")) }
     app.db.run(|d| d.execute("UPDATE projects SET hidden='author' WHERE id=? AND hidden IS NULL", [&id]))?;
-    monthly::closed(&app, &id);
-    say(&app, &p.root);
+    company::drop_acts(&app, &id, None);
+    monthly::closed_for(&app, "project=?", &id, "closed");
+    tell(&app, &p);
     Ok(Json(json!({})))
+}
+/// What a company is asked to agree to, as it will stand on the page.
+#[allow(clippy::too_many_arguments)]
+pub fn content(app: &App, p: &Project, act: &str, title: &str, about: &str, purpose: &str, price: Option<String>) -> Api<Value> {
+    let title = clean(title, 40);
+    if title.is_empty() { return Err(err::form("title")) }
+    let mut v = json!({"act": act, "project": p.id, "title": title, "about": text(about, 1000), "purpose": text(purpose, 300), "by": p.root, "byName": works::face_of(app, &p.root)["name"].as_str().unwrap_or("")});
+    if let Some(x) = monthly::priced(price)? { v["price"] = json!(x) }
+    if act != "project.open" { v["prev"] = json!(p.version) }
+    Ok(v)
+}
+/// The company has agreed: what it agreed to is what stands from now on.
+pub fn settle(app: &App, id: &str, version: &str, stage: &str, v: &Value) -> rusqlite::Result<()> {
+    app.db.run(|d| if stage == "ended" { d.execute("UPDATE projects SET stage='ended', open=0, version=? WHERE id=?", params![version, id]) } else {
+        d.execute("UPDATE projects SET title=?, about=?, purpose=?, price=?, version=?, at=CASE WHEN stage='draft' THEN ? ELSE at END, stage='on', open=1 WHERE id=?", params![v["title"].as_str().unwrap_or(""), v["about"].as_str().unwrap_or(""), v["purpose"].as_str().unwrap_or(""), v["price"].as_str(), version, now(), id])
+    })?;
+    if let Some(p) = load(app, id) { tell(app, &p) }
+    Ok(())
 }
 pub async fn cover(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
     limit(&app, &a, "image", 20)?;
@@ -137,7 +204,7 @@ pub struct Meant { chain: u64, value: String, payer: Option<String> }
 pub async fn meant(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Path(id): Path<String>, Json(q): Json<Meant>) -> Api<Json<Value>> {
     limit(&app, &ip, "meant", 20)?;
     let p = load(&app, &id).filter(|p| here(&app, p)).ok_or_else(|| err::missing("project"))?;
-    let to = match payable(&app, &p.root, None, Some(&id)).await? { Ok((a, _)) => a.payout.map(|x| x.address).unwrap_or_default(), Err(v) => return Ok(Json(v)) };
+    let to = match payable(&app, &p.root, None, Some(&id)).await? { Ok(x) => x.to, Err(v) => return Ok(Json(v)) };
     let payer = q.payer.as_deref().map(|x| parse_address(x).ok_or_else(|| err::form("payer"))).transpose()?;
     let value: u128 = q.value.parse().ok().filter(|v| *v > 0).ok_or_else(|| err::form("value"))?;
     let c = app.chain(q.chain).ok_or_else(|| err::form("chain"))?;
@@ -189,7 +256,7 @@ pub async fn books(app: Arc<App>) {
 fn enter(app: &App, project: &str, chain: u64, tx: &str, log: i64, from: &str, value: &str, at: i64) -> bool {
     // What the payer has signed for stands before what a page said.
     let n = app.db.run(|c| c.execute("INSERT OR IGNORE INTO paid(chain,tx,log_index,project,payer,value,time) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS(SELECT 1 FROM supports WHERE chain=?1 AND tx=?2 AND log_index=?3 AND project IS NOT ?4)", params![chain as i64, tx, log, project, from, value, at])).unwrap_or(0);
-    if n > 0 { if let Some(p) = load(app, project) { say(app, &p.root) } }
+    if n > 0 { if let Some(p) = load(app, project) { tell(app, &p) } }
     n > 0
 }
 /// A signed payment has settled: its signer says what it was for.

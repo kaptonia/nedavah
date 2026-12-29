@@ -9,6 +9,7 @@ import { inProject } from './projects.js';
 import { marks, note } from './note.js';
 import * as rank from './rank.js';
 import { chainOf, txLink } from './wallet.js';
+import { beside } from './company.js';
 
 export default async function (page, id) {
   let w, timer, off = [], markOff = [], noteKey, noteAt; const top = el('div'), side = el('aside', { class: 'side' }), body = el('div', { class: 'mainc' }), over = el('div', { class: 'parts' }), talk = el('section', { class: 'talk', id: 'talk' });
@@ -33,7 +34,7 @@ function head(w, off) {
 function author(w, draw) {
   const p = el('section', { class: 'panel author' });
   if (w.author) {
-    const a = w.author, b = w.binding; put(p, el('div', { class: 'person' }, avatar(a, 52), el('a', { href: '/a/' + a.root }, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true), wears(a)), el('small', {}, handleOf(b), ' · ', pname(b.platform)))),
+    const a = w.author, b = w.binding; put(p, el('div', { class: 'person' }, avatar(a, 52), el('a', { href: '/a/' + a.root }, el('b', {}, el('bdi', {}, a.name || short(a.root)), tick(true), wears(a)), el('small', {}, handleOf(b), ' · ', pname(b.platform)))), beside(a),
       a.moved ? el('p', { class: 'note' }, S.author.moved, ' ', el('a', { href: '/a/' + a.moved }, short(a.moved))) : w.mine && a.payout ? null : supportKey(a, w), proof(b, a.root)); return p;
   }
   return p;

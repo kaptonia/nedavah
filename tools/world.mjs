@@ -13,7 +13,7 @@ const says = { youtube: 'www.youtube.com/@', bilibili: 'space.bilibili.com/', gi
 const homeOf = a => a.platform === 'web' ? 'https://' + a.handle : 'https://' + says[a.platform] + (['bilibili', 'pixiv'].includes(a.platform) ? a.id : a.handle);
 const DO = {
   async fund({ address }) { await fund(address, 500); return {}; },
-  async state() { return { identities: Object.entries(scene.zik).map(([n, z]) => ({ key: n, ...z })), accounts: stage.v.accounts.map(a => ({ ...a, home: homeOf(a) })), grants: scene.grants || [], users: Object.entries(scene.users).map(([n, u]) => ({ key: n, handle: u.handle, name: u.name, words: u.words })), wallets: scene.wallets, busy: queue.size }; },
+  async state() { return { identities: Object.entries(scene.zik).map(([n, z]) => ({ key: n, ...z })), accounts: stage.v.accounts.map(a => ({ ...a, home: homeOf(a) })), grants: scene.grants || [], firms: Object.entries(scene.firms || {}).map(([address, f]) => ({ address, ...f })), users: Object.entries(scene.users).map(([n, u]) => ({ key: n, handle: u.handle, name: u.name, words: u.words })), wallets: scene.wallets, busy: queue.size }; },
   async identity({ name }) { const key = 'i' + Date.now().toString(36), z = await new Zik(key).make(); scene.zik[key] = { root: z.root, name }; save(); if (name) await z.name_(name); return { root: z.root }; },
   async link({ root, line }) { await zikOf(root).link(line); return {}; }, async account({ root, platform: p, handle }) { await zikOf(root).account(p.trim(), handle.trim()); return {}; }, async unlink({ root, platform: p, handle }) { await zikOf(root).release(f => f.kind === 'account' && f.platform === p && f.handle === handle); return {}; },
   async open({ platform: p, name, handle }) { const n = String(Math.floor(1e8 + Math.random() * 9e8)), a = { platform: p, handle: ['bilibili', 'pixiv'].includes(p) ? n : (handle || 'maker' + n.slice(0, 5)).replace(/^@/, ''), id: p === 'youtube' ? 'UC' + sha(n).slice(0, 22) : n, name: name || '新作者', text: '' }; if (stage.account(p, a.handle)) throw new Error('这个账号名已有人用'); stage.put(a); return { ...a, home: homeOf(a) }; },
@@ -29,8 +29,14 @@ const DO = {
   async page({ at, type, body, status }) { (stage.v.pages ||= {})[at] = [type || 'text/html; charset=utf-8', body, status]; stage.save(); return {}; },
   async rename({ platform: p, handle, to }) { const a = stage.account(p, handle); if (!a) throw new Error('没有这个账号'); for (const w of stage.v.works) if (w.platform === p && w.by === a.handle) w.by = to; a.handle = to; stage.save(); return {}; },
   async ahead({ days }) { const n = Math.round(days * 86400); scene.ahead += n; save(); await L.rpc('anvil_setTime', Math.floor(Date.now() / 1000) + scene.ahead); await L.settle(1); return (await fetch(SITE + '/api/ahead', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seconds: n }) })).json(); },
+  /* Chelek：公司的股东发出、否决、执行站点写好的提案 */
+  async propose({ company, files }) { const c = firmOf(company), F = await import('./firm.mjs'); return { id: await F.post(c.holders[0], company, files) }; },
+  async object({ company, id }) { await (await import('./firm.mjs')).object(firmOf(company).holders.at(-1), company, id); return {}; },
+  async execute({ company, id }) { const c = firmOf(company), F = await import('./firm.mjs'), p = await F.ask(company, 'proposalOf(uint256)', id.toString(16)), wait = parseInt(p.slice(192, 256), 16) - await L.now(); if (wait > 0) await DO.ahead({ days: (wait + 5) / 86400 }); await F.execute(c.holders[0], company, id); return {}; },
+  async found({ name, address }) { const F = await import('./firm.mjs'), a = await F.found(name + Date.now(), [[address, 100]]); (scene.firms ||= {})[a] = { name, holders: [address] }; save(); return { address: a }; },
   async revoke({ grant }) { const g = (scene.grants || []).find(x => x.id === grant); if (!g) throw new Error('没有这份授权'); await zikOf(g.by).revoke(g.id); g.revoked = true; save(); return {}; }
 };
+const firmOf = a => { const c = scene.firms?.[a]; if (!c) throw new Error('样张里没有这家公司'); return c; };
 const queue = new Set(), locks = new Map(); const turn = async (k, f) => { const before = locks.get(k) || Promise.resolve(); let done; locks.set(k, new Promise(r => { done = r; })); await before; queue.add(k); try { return await f(); } finally { queue.delete(k); done(); } };
 const room = createServer(async (q, r) => {
   const u = new URL(q.url, 'http://x'), seg = u.pathname.split('/').filter(Boolean); try {
@@ -78,8 +84,17 @@ registry_from = 77020000
 revocation = "${L.ZREV}"
 book = "${L.BOOK}"
 book_from = 77020000
-shop_from = 77020000
 monthly = "${scene.monthly}"
+
+[[shops]]
+id = ${CHAIN}
+name = "测试链"
+name_en = "Test chain"
+rpc = ["${RPC}"]
+browser_rpc = ["${RPC}"]
+usdc = "${L.USDC}"
+confirmations = 3
+from = 77020000
 `, { mode: 0o600 }); save();
 const bin = process.env.BIN || ['release', 'debug'].map(d => join(ROOT, 'target', d, 'nedavah')).find(existsSync); if (!bin) { console.error('请先编译：cargo build --release'); await stop(1); }
 const site = spawn(bin, [CF], { stdio: ['ignore', 'inherit', 'inherit'] }); kids.push(site); site.on('exit', c => { if (!going) { console.error('站点停了', c); stop(1); } });

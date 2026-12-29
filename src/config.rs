@@ -26,7 +26,11 @@ pub struct Config {
     pub ahead: i64,
     #[serde(default)]
     pub admins: Vec<String>,
+    /// Where payments, subscriptions, identities and companies are: Ethereum mainnet, for now.
     pub chains: Vec<Chain>,
+    /// Where shops may be, as on Akhuzan Market: Ethereum, OP Mainnet, Base. None: no shops.
+    #[serde(default)]
+    pub shops: Vec<ShopChain>,
     pub guild: Guild,
     #[serde(default)]
     pub client_ip_header: Option<String>,
@@ -58,8 +62,24 @@ pub struct Chain {
     /// The contract for monthly support (contracts/src/Monthly.sol). Without it there is none here.
     #[serde(default)]
     pub monthly: Option<String>,
-    /// The shops' chain facts, for the trading kernel. A chain without them has no shops.
-    pub shop_from: Option<u64>,
+}
+/// One chain of the shops, for the trading kernel.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShopChain {
+    pub id: u64,
+    pub name: String,
+    pub name_en: String,
+    pub rpc: Vec<String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    pub browser_rpc: Vec<String>,
+    #[serde(default)]
+    pub explorer: String,
+    pub usdc: String,
+    pub confirmations: u64,
+    /// The block Eravon's contracts stand from; built in for chains 1, 10 and 8453.
+    pub from: Option<u64>,
 }
 fn poll() -> u64 { 4000 }
 
@@ -82,8 +102,10 @@ impl Config {
         if c.secret_bytes().is_none() { bail!("secret: 64 hex digits"); }
         if !c.sample && (c.stand_in.is_some() || c.control.is_some() || c.ahead != 0) { bail!("stand_in, control and ahead are for a sample only"); }
         if c.chains.is_empty() { bail!("chains: at least one"); }
-        // Payments, identities, companies and shops are read on Ethereum mainnet and nowhere else for now.
         if !c.sample && c.chains.iter().any(|x| x.id != 1) { bail!("chains: Ethereum mainnet (1) only"); }
+        if !c.sample && c.shops.iter().any(|x| ![1, 10, 8453].contains(&x.id)) { bail!("shops: Ethereum (1), OP Mainnet (10) and Base (8453) only"); }
+        for s in &mut c.shops { s.usdc = s.usdc.to_lowercase(); if s.logs.is_empty() { s.logs = s.rpc.clone() } }
+        c.shops.sort_by_key(|x| x.id);
         for ch in &mut c.chains {
             for a in [&mut ch.usdc, &mut ch.registry, &mut ch.revocation, &mut ch.book] { *a = a.to_lowercase(); }
             ch.monthly = ch.monthly.take().map(|m| m.to_lowercase());

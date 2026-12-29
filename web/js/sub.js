@@ -6,12 +6,15 @@ import { go } from './main.js';
 import { live } from './live.js';
 import { open, purse, noWallet, fine, dest, line, part } from './give.js';
 import * as W from './wallet.js';
+import { goes } from './company.js';
+import { whom } from './pay.js';
 const chainsOf = () => conf.chains.filter(c => c.monthly);
 export const canSubscribe = () => chainsOf().length > 0;
 const PERMIT = [['owner', 'address'], ['spender', 'address'], ['value', 'uint256'], ['nonce', 'uint256'], ['deadline', 'uint256']];
 /* 订阅价由作者自己定，空着就是不开放订阅 */
 export const priceInput = v => el('input', { class: 'inp', name: 'price', inputmode: 'decimal', maxlength: 10, 'aria-label': S.sub.priceOf, placeholder: S.sub.unset, value: v ? usdc(v).replace(/,/g, '') : '' }), priceBox = i => el('div', { class: 'pricebox' }, i, el('span', {}, 'USDC')), priceIn = i => { const t = i.value.trim(); if (!t) return null; const u = units(t); if (!u || u > 1000000000000n) { i.focus(); throw { say: S.sub.least }; } return String(u); };
 export function setPrice(a, done) { const i = priceInput(a.price); i.setAttribute('autofocus', ''); const s = sheet({ title: S.sub.priceOf, body: [priceBox(i), el('p', { class: 'hint' }, S.sub.priceNote), errLine()], foot: [btn(S.cancel, () => s.close()), act(S.save, async () => { clearErr(s.box); await api(`/authors/${a.root}/price`, { method: 'PUT', body: { amount: priceIn(i) } }); s.close(); done(); })] }); }
+export const subscribeFirm = a => go(`/c/${a}/subscribe`);
 export const subscribeProject = id => go(`/p/${id}/subscribe`);
 export const subscribe = (root, work) => go(`/a/${root}/subscribe` + (work ? '?work=' + work : ''));
 /* 作者最早哪天能收下个月：到了下个月，并且离这一次满二十一天。与合约同一个算法 */
@@ -22,8 +25,9 @@ export async function forProject(page, id) {
   let p; try { p = await api('/projects/' + id); } catch (e) { return put(page, el('div', { class: 'wrap subpage' }, empty(e.status === 404 ? S.proj.gone : why(e)))); }
   if (p.hidden) return go('/p/' + id, { replace: true }); return run(page, p.root, p);
 }
-async function run(page, root, project) {
-  const g = await open(page, root, project ? () => S.sub.toProject(project.title) : S.sub.to, S.sub.lede, project); if (!g) return; const { host, get, stop, toHome } = g, work = project ? null : g.work, name = project ? project.title : g.name; let p = g.p;
+export const forCompany = (page, addr) => run(page, addr, null, true);
+async function run(page, root, project, firm) {
+  const g = await open(page, root, project ? () => S.sub.toProject(project.title) : S.sub.to, project?.company || firm ? S.co.lede3 : S.sub.lede, project, firm); if (!g) return; const { host, get, stop, toHome } = g, work = project ? null : g.work, name = project ? project.title : g.name; let p = g.p;
   const already = async () => me.v && (await api('/subs').catch(() => ({ subs: [] }))).subs.some(x => x.root === root && (x.project?.id || null) === (project?.id || null) && ['active', 'opening'].includes(x.state)), have = () => stop(project ? S.sub.alreadyProject : S.sub.already, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine));
   const price = project ? project.price : g.a.price; if (!price) return stop(S.sub.noPrice, toHome()); if (await already()) return have();
   const chains = chainsOf(), last = store.get('pay', {}), one = { months: 12, who: 'none', chain: chains.find(c => c.id === last.chain) || chains[0], w: null, from: null, bal: null };
@@ -31,9 +35,9 @@ async function run(page, root, project) {
   const units1 = () => BigInt(price);
   const terms = [3, 6, 12].map(n => el('button', { type: 'button', class: 'pick', role: 'radio', 'data-n': n, onclick: () => { one.months = n; paint(); } }, el('b', {}, n), el('small', {}, S.sub.unit)));
   const nm = el('input', { class: 'inp', name: 'name', maxlength: 30, 'aria-label': S.sub.name, placeholder: S.sub.name, value: me.v?.name || '' }), wd = el('input', { class: 'inp', name: 'words', maxlength: 140, 'aria-label': S.sub.words, placeholder: S.sub.words }), signed = el('div', { class: 'subname', hidden: true }, nm, wd), whose = el('p', { class: 'hint' }, S.sub.who.none);
-  put(left, part(S.sub.priceOf, el('p', { class: 'asked' }, el('b', {}, usdc(price)), ' USDC')), part(S.sub.months, el('div', { class: 'picks three', role: 'radiogroup', 'aria-label': S.sub.months }, terms)), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })),
+  put(left, !project && !firm && !g.work && g.a.at?.price && whom(g.a, 'subscribe'), part(S.sub.priceOf, el('p', { class: 'asked' }, el('b', {}, usdc(price)), ' USDC')), part(S.sub.months, el('div', { class: 'picks three', role: 'radiogroup', 'aria-label': S.sub.months }, terms)), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })),
     el('section', { class: 'subsign' }, el('h2', {}, S.pay.nameTitle), seg([['none', S.pay.noName], ['quiet', S.pay.quietly], ['open', S.pay.openly]], 'none', v => { one.who = v; signed.hidden = v === 'none'; put(whose, S.sub.who[v]); if (v !== 'none') nm.focus(); }), whose, signed));
-  put(card, rows, held, err, foot, el('p', { class: 'hint' }, S.sub.tip), fine(S.sub.fine, el('ul', { class: 'dots' }, S.sub.tips.map(t => el('li', {}, t))), el('dl', {}, el('dt', {}, S.pay.address), to.d, el('dt', {}, S.sub.contract), el('dd', {}, grouped(checksum(one.chain.monthly)), copyKey(checksum(one.chain.monthly))))));
+  put(card, rows, held, err, foot, el('p', { class: 'hint' }, p.company ? [goes(p.retention), el('br'), S.sub.tip] : S.sub.tip), fine(S.sub.fine, el('ul', { class: 'dots' }, S.sub.tips.map(t => el('li', {}, t))), el('dl', {}, el('dt', {}, S.pay.address), to.d, el('dt', {}, S.sub.contract), el('dd', {}, grouped(checksum(one.chain.monthly)), copyKey(checksum(one.chain.monthly))))));
   put(host, g.top, el('div', { class: 'subgrid' }, left, card));
   function paint() {
     const u = units1(); for (const t of terms) t.setAttribute('aria-checked', String(+t.dataset.n === one.months));
@@ -67,7 +71,7 @@ async function run(page, root, project) {
     } catch (e) { busy = false; if (!host.isConnected) return toast(why(e), 4000); left.inert = false; held.inert = false; key(); balance(); throw e; }
   }
   async function landed(id) {
-    for (let i = 0; i < 90 && host.isConnected; i++) { const x = (await api('/subs').catch(() => ({ subs: [] }))).subs.find(x => x.id === id); if (x?.state === 'active' || x?.state === 'ended') return g.end('ok', project ? S.sub.doneProject(name) : S.sub.doneFor(name), el('p', { class: 'say' }, S.sub.thanks(usdc(x.amount), g.name), x.next && [el('br'), S.sub.next(day(x.next))]), el('div', { class: 'keys' }, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine))); await new Promise(r => setTimeout(r, 1500)); }
+    for (let i = 0; i < 90 && host.isConnected; i++) { const x = (await api('/subs').catch(() => ({ subs: [] }))).subs.find(x => x.id === id); if (x?.state === 'active' || x?.state === 'ended') return g.end('ok', project ? S.sub.doneProject(name) : S.sub.doneFor(name), el('p', { class: 'say' }, S.sub.thanks(usdc(x.amount), project?.company ? project.company.name || short(project.company.address) : g.name), x.next && [el('br'), S.sub.next(day(x.next))]), el('div', { class: 'keys' }, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine))); await new Promise(r => setTimeout(r, 1500)); }
   }
   paint();
 }
@@ -75,8 +79,8 @@ async function run(page, root, project) {
 export async function mySubs(host) {
   const list = el('div'); host.append(list); put(list, bones(2)); let gone = false;
   const draw = async () => { let l; try { l = (await api('/subs')).subs; } catch (e) { return put(list, empty(why(e), btn(S.retry, draw))); } if (!host.isConnected) return;
-    put(list, l.length ? el('div', { class: 'list' }, l.map(x => { const on = x.state === 'active' || x.state === 'opening', st = S.sub.st; return el('div', { class: 'person line sub' + (on ? '' : ' off') }, avatar({ name: x.name, avatar: x.author?.avatar, root: x.root }, 44), el('a', { href: x.project ? '/p/' + x.project.id : '/a/' + x.root }, el('b', {}, el('bdi', {}, x.project?.title || x.name || short(x.root))), el('small', {}, S.sub.per(usdc(x.amount)), x.project && [' · ', x.name || short(x.root)]), el('small', { class: ['short', 'revoked'].includes(x.reason) && x.state === 'active' ? 'warnline' : '' }, x.state === 'active' ? [x.enough ? st.enough : st[x.reason], !x.reason && !x.enough && x.next && S.sub.next(day(Math.max(x.next, nowS())))].filter(Boolean).join('，') : x.state === 'stopped' ? st['stop_' + x.reason] || st.stopped : x.state === 'cancelled' && x.reason === 'author' ? st.author : st[x.state])),
-      on ? btn(S.sub.cancel, () => cancel(x, draw), 'sm') : x.state === 'stopped' ? btn(S.sub.onChain, () => ending(x).then(draw), 'sm') : null, !on && x.author?.verified && (!x.project || x.project.open) && btn(S.sub.again, () => x.project ? subscribeProject(x.project.id) : subscribe(x.root), 'sm')); })) : empty(S.sub.none)); };
+    put(list, l.length ? el('div', { class: 'list' }, l.map(x => { const on = x.state === 'active' || x.state === 'opening', st = S.sub.st; return el('div', { class: 'person line sub' + (on ? '' : ' off') }, avatar({ name: x.name, avatar: x.author?.avatar, root: x.root }, 44), el('a', { href: x.project ? '/p/' + x.project.id : (x.company ? '/c/' : '/a/') + x.root }, el('b', {}, el('bdi', {}, x.project?.title || x.name || short(x.root))), el('small', {}, S.sub.per(usdc(x.amount)), x.project && [' · ', x.name || short(x.root)]), el('small', { class: ['short', 'revoked'].includes(x.reason) && x.state === 'active' ? 'warnline' : '' }, x.state === 'active' ? [x.enough ? st.enough : st[x.reason], !x.reason && !x.enough && x.next && S.sub.next(day(Math.max(x.next, nowS())))].filter(Boolean).join('，') : x.state === 'stopped' ? st['stop_' + x.reason] || st.stopped : x.state === 'cancelled' && x.reason === 'author' ? st.author : st[x.state])),
+      on ? btn(S.sub.cancel, () => cancel(x, draw), 'sm') : x.state === 'stopped' ? btn(S.sub.onChain, () => ending(x).then(draw), 'sm') : null, !on && (x.project ? x.project.open : x.company ? x.author?.takes : x.author?.verified) && btn(S.sub.again, () => x.project ? subscribeProject(x.project.id) : x.company ? subscribeFirm(x.root) : subscribe(x.root), 'sm')); })) : empty(S.sub.none)); };
   await draw(); return live.on('sub', draw);
 }
 async function cancel(x, draw) { if (!await confirm({ title: S.sub.cancel, text: S.sub.cancelSay(x.project?.title || x.name || short(x.root)), yes: S.sub.cancel, danger: 1 })) return; try { await api('/subs/' + x.id, { method: 'DELETE' }); await draw(); toast(S.sub.stopped); } catch (e) { return toast(why(e), 4000); } await ending(x); draw(); }

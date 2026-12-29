@@ -4,6 +4,7 @@ import { conf, me, pickWallet } from './session.js';
 import { go } from './main.js';
 import { open, amounts, purse, noWallet, fine, dest, line, part } from './give.js';
 import * as W from './wallet.js';
+import { goes } from './company.js';
 import { subscribe, canSubscribe } from './sub.js';
 /* 没有定价的不能订阅；定了的，价钱写在键下面 */
 export const keys = (price, once, monthly) => { const on = price && canSubscribe(); return [el('div', { class: 'pays' }, btn(S.pay.key, once, 'support'), on && btn(S.sub.key, monthly, 'subscribe')), on && el('p', { class: 'hint center' }, S.sub.asks(usdc(price)))]; };
@@ -11,6 +12,7 @@ export function supportKey(a, w) {
   if (!a.payout) return el('p', { class: 'note' }, S.pay.noAddress); if (a.enough) return el('div', { class: 'enough' }, el('b', {}, S.pay.enough), el('small', {}, S.pay.enoughSub));
   return keys(a.price, () => support(a.root, w?.id), () => subscribe(a.root, w?.id));
 }
+export const supportFirm = a => go(`/c/${a}/support`);
 export const supportProject = id => go(`/p/${id}/support`);
 export const support = (root, work) => go(`/a/${root}/support` + (work ? '?work=' + work : ''));
 /* 还没有结果的付款，一位作者一笔，各记各的 */
@@ -23,15 +25,19 @@ export async function forProject(page, id) {
   let p; try { p = await api('/projects/' + id); } catch (e) { return put(page, el('div', { class: 'wrap subpage' }, empty(e.status === 404 ? S.proj.gone : why(e)))); }
   if (p.hidden) return go('/p/' + id, { replace: true }); return run(page, p.root, p);
 }
-async function run(page, root, project) {
-  const slot = project ? root + ':' + project.id : root, g = await open(page, root, project ? () => S.proj.to(project.title) : S.pay.to, project ? S.proj.lede2(project.author.name || short(root)) : S.pay.lede, project); if (!g) return; const { host, get, name, toHome, end } = g, work = project ? null : g.work; let p = g.p;
+/* 支持一家公司：钱进它的分红账本 */
+export const forCompany = (page, addr) => run(page, addr, null, true);
+/* 名字旁显示公司的作者，付款时可以改给公司 */
+export const whom = (a, to) => a.at?.name ? part(S.co.payee, seg([['me', a.name || short(a.root)], ['firm', a.at.name]], 'me', v => v === 'firm' && go(`/c/${a.at.address}/${to}`))) : null;
+async function run(page, root, project, firm) {
+  const slot = project ? root + ':' + project.id : root, g = await open(page, root, project ? () => S.proj.to(project.title) : S.pay.to, project?.company || firm ? S.co.lede2 : project ? S.proj.lede2(project.author.name || short(root)) : S.pay.lede, project, firm); if (!g) return; const { host, get, toHome, end } = g, name = project?.company ? project.company.name || short(project.company.address) : g.name, work = project ? null : g.work; let p = g.p;
   const mean = (value, payer, c) => project && api(`/projects/${project.id}/meant`, { method: 'POST', body: { chain: c.id, value: String(value), payer } }).then(r => { if (r.no) { g.no(r); throw { quiet: true }; } return r.id; }), tell = (k, body) => k && api('/meant/' + k, { method: 'PUT', body }), unmean = k => k && api('/meant/' + k, { method: 'DELETE' }).catch(() => { });
   const pending = sent.get(slot); if (pending && Date.now() - pending.at < 864e5) { follow(pending); return; }
   const chains = conf.chains.filter(c => p.chains.includes(c.id)), last = store.get('pay', {}), kept = last.amount || '5', one = { amount: kept, other: !['3', '5', '10', '20'].includes(kept), chain: chains.find(c => c.id === last.chain) || chains.find(c => c.id === 8453) || chains[0], w: null, from: null, bal: null };
   const left = el('div', { class: 'subpick' }), card = el('aside', { class: 'subcard' }), err = errLine(), foot = el('div', { class: 'subgo' }), rows = el('dl', { class: 'subrows' }), held = el('div'), to = dest(), sums = amounts(one, S.pay.amount, () => paint()), whole = fine(S.pay.fullAddress, el('dl', {}, el('dt', {}, S.pay.address), to.d)), total = () => { const u = units(one.amount); return u && u > 0n ? u : null; };
-  put(left, part(S.pay.amount, sums.box), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })));
+  put(left, !project && !firm && !g.work && whom(g.a, 'support'), part(S.pay.amount, sums.box), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })));
   put(host, g.top, el('div', { class: 'subgrid' }, left, card)); choose();
-  function choose() { left.inert = false; to.aim(p.to); whole.open = !!p.recent; put(card, rows, held, err, foot, el('p', { class: 'hint' }, S.pay.final), whole); paint(); }
+  function choose() { left.inert = false; to.aim(p.to); whole.open = !!p.recent; put(card, rows, held, err, foot, el('p', { class: 'hint' }, p.company ? [goes(p.retention), el('br'), S.pay.final] : S.pay.final), whole); paint(); }
   function paint() { const t = total(); sums.paint(); put(rows, line(S.pay.gets(name), t ? usdc(t) + ' USDC' : '—', 'big'), line(S.pay.chain, one.chain.name), line(S.pay.address, [p.recent && el('em', { class: 'tag' }, S.pay.recent(day(p.since))), ' ', el('span', { class: 'mono' }, short(p.to))]), line(S.pay.fee, S.pay.feeSay)); clearErr(card); key(); }
   function key() { const off = { disabled: !total() }; put(held, one.w && purse(one, change)); put(foot, one.w ? act(S.pay.send, send, 'primary lg full', off) : act(S.pay.connect, connect, 'primary lg full', off), act(S.pay.scan, byHand, 'lg full', off)); }
   const balance = async () => { if (one.w) { const w = one.w, c = one.chain, b = await W.balances(c, one.from).catch(() => null); if (one.w === w && one.chain === c) { one.bal = b; put(held, purse(one, change)); } } };

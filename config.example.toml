@@ -1,5 +1,5 @@
-# nedavah on Ethereum mainnet, the one chain it reads for now: payments, subscriptions, Zikaron
-# identities, Chelek companies and Eravon shops alike. src/config.rs explains every field.
+# nedavah. Payments, subscriptions, Zikaron identities and Chelek companies are on Ethereum
+# mainnet and nowhere else for now; shops may be on three chains. src/config.rs explains every field.
 listen = "127.0.0.1:8800"
 origin = "https://example.org"
 data = "data"
@@ -33,4 +33,37 @@ revocation = "0x0Af771f809358FcC2afd13Bdff98fb7cd6c9Fe42"
 book = "0x3db7c505dd25361f1a66f6c5bd96b48df27f668c"
 book_from = 26387027
 # monthly = "0x"      # contracts/src/Monthly.sol, once it is audited and deployed
-# shop_from = 0       # the block Eravon's contracts stand from
+
+# Shops follow Akhuzan Market and may be on three chains; each listing names the ones it takes.
+[[shops]]
+id = 1
+name = "以太坊主网"
+name_en = "Ethereum"
+rpc = ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"]
+logs = ["https://logs.galeed.xyz/mainnet"]
+browser_rpc = ["https://ethereum-rpc.publicnode.com"]
+explorer = "https://etherscan.io"
+usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+confirmations = 2
+
+[[shops]]
+id = 10
+name = "OP Mainnet"
+name_en = "OP Mainnet"
+rpc = ["https://optimism-rpc.publicnode.com", "https://mainnet.optimism.io"]
+logs = ["https://logs.galeed.xyz/optimism"]
+browser_rpc = ["https://mainnet.optimism.io"]
+explorer = "https://optimistic.etherscan.io"
+usdc = "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85"
+confirmations = 3
+
+[[shops]]
+id = 8453
+name = "Base"
+name_en = "Base"
+rpc = ["https://base-rpc.publicnode.com", "https://mainnet.base.org"]
+logs = ["https://logs.galeed.xyz/base"]
+browser_rpc = ["https://mainnet.base.org"]
+explorer = "https://basescan.org"
+usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+confirmations = 30

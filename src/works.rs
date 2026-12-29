@@ -156,7 +156,9 @@ pub async fn stream(State(app): S, Me(a): Me, axum::extract::Query(q): axum::ext
             for r in v { let w = brief(&app, &r); if w["root"] == root.as_str() { all.insert(w["id"].as_str().unwrap_or("").into(), w); } }
         }
     }
-    for (_, p) in &held { let Some(p) = p else { continue }; for mut w in crate::projects::works_of(&app, p) { let k = key(&w); if k < (at, id.clone()) && !all.contains_key(&k.1) { w["project"] = json!({"id": p, "title": crate::projects::title(&app, p)}); all.insert(k.1, w); } } }
+    // Who subscribes to a company hears of the works in its projects.
+    let of: Vec<String> = held.iter().filter(|x| x.1.is_none()).filter(|x| crate::company::load(&app, &x.0).is_some()).flat_map(|x| crate::projects::of_company(&app, &x.0)).chain(held.iter().filter_map(|x| x.1.clone())).collect();
+    for p in &of { for mut w in crate::projects::works_of(&app, p) { let k = key(&w); if k < (at, id.clone()) && !all.contains_key(&k.1) { w["project"] = json!({"id": p, "title": crate::projects::title(&app, p)}); all.insert(k.1, w); } } }
     let mut v: Vec<Value> = all.into_values().collect();
     v.sort_by_key(|w| std::cmp::Reverse(key(w)));
     let more = v.len() > PAGE;
@@ -283,14 +285,15 @@ fn face(app: &App, a: &identity::Author, b: &[Binding]) -> Option<String> {
 }
 
 /// Name, picture and verified accounts, for a list.
-pub fn face_of(app: &App, root: &str) -> Value { let v = author_json(app, root); json!({"root": root, "name": v["name"], "avatar": v["avatar"], "verified": v["verified"]}) }
+/// An author, or a company, as a list shows it.
+pub fn face_of(app: &App, root: &str) -> Value { if let Some(c) = crate::company::face(app, root) { return c } let v = author_json(app, root); json!({"root": root, "name": v["name"], "avatar": v["avatar"], "verified": v["verified"], "at": v["at"]}) }
 pub fn author_json(app: &App, root: &str) -> Value {
     let Some((a, at, e)) = identity::kept(app, root) else { return Value::Null };
     let b = bindings::of_root(app, root);
     let accounts: Vec<Value> = b.iter().map(|x| { let mut v = bindings::public(x); if let Some(s) = a.accounts.iter().find(|s| s.platform == x.platform && s.handle == x.handle) { v["since"] = json!(s.since); v["written"] = json!(s.written); } v }).collect();
     let here: Vec<Value> = a.here.iter().map(|x| card(app, x)).filter(|c| c.get("handle").is_some()).collect();
     json!({"root": root, "name": a.name.clone().or_else(|| b.iter().find(|x| x.state == "ok").and_then(|x| x.display.clone())), "named": a.name.is_some(), "since": a.since, "payout": a.payout, "accounts": accounts, "verified": b.iter().any(|x| x.state == "ok"), "here": here, "avatar": face(app, &a, &b),
-        "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "price": crate::monthly::price(app, root)})
+        "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "price": crate::monthly::price(app, root), "at": crate::company::beside(app, root)})
 }
 pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
     let root = root.to_lowercase();
@@ -306,7 +309,7 @@ pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -
     works.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
     v["works"] = json!(works);
     v["supporters"] = json!(crate::backers::of_root(&app, &root, me.as_deref()));
-    v["projects"] = json!(crate::projects::of_root(&app, &root));
+    v["projects"] = json!(crate::projects::of_root(&app, &root, own));
     v["badges"] = json!(crate::badges::of_root(&app, &root));
     v["backs"] = json!(a.here.iter().flat_map(|x| crate::backers::by_account(&app, x, false)).collect::<Vec<_>>());
     v["rooms"] = json!(crate::chat::rooms_of(&app, &root));
@@ -359,6 +362,7 @@ pub async fn recheck(app: Arc<App>) {
 pub fn preview(app: &App, path: &str) -> (String, String) {
     let site = ("nedavah".to_string(), "订阅和支持自己喜欢的创作者，在这里与他们建立连接".to_string());
     if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), [b["authorName"].as_str(), b["line"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ")) }
+    if let Some(n) = path.strip_prefix("c/").and_then(|a| crate::company::title(app, &a.to_lowercase())) { return (format!("{n} · nedavah"), site.1) }
     if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) { return (format!("{} · nedavah", p.title), identity::kept(app, &p.root).and_then(|a| a.0.name).unwrap_or(site.1)) }
     if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return (format!("{n} · nedavah"), site.1) } }
     if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return (format!("{} (@{h}) · nedavah", c["name"].as_str().unwrap_or("")), site.1) } }

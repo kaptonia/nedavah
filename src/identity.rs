@@ -33,6 +33,9 @@ pub struct Author {
     /// Site accounts it named as its own.
     pub here: Vec<String>,
     pub shops: Vec<String>,
+    /// Addresses it named as holding a seat in a company or managing one, with the role.
+    #[serde(default)]
+    pub seats: Vec<(String, String)>,
     /// The identity moved to this one, and both say so.
     pub moved: Option<String>,
     /// Keys that have signed for it, first to last.
@@ -178,6 +181,7 @@ pub fn author(root: &str, t: &Value) -> Author {
             }
             (Some("key"), Some(ROLE_PAY)) => if pay.as_ref().is_none_or(|(b, _)| *b < at) { pay = Some((at, f["address"].as_str().unwrap_or("").to_string())) },
             (Some("key"), Some(ROLE_HERE)) => a.here.extend(f["address"].as_str().map(str::to_string)),
+            (Some("key"), Some(r)) if crate::company::ROLES.contains(&r) => a.seats.extend(f["address"].as_str().map(|x| (r.to_string(), x.to_string()))),
             (Some("key"), Some(ROLE_SHOP)) => a.shops.extend(f["address"].as_str().map(str::to_string)),
             _ => {}
         }
