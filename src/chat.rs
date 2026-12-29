@@ -10,6 +10,7 @@ use crate::accounts::{self, blocked, card, cards, find, notice, signed_by};
 use crate::db::now;
 use crate::error::{self as err, Api};
 use crate::identity;
+use crate::monthly::tied;
 use crate::resolve::clean;
 use crate::web::{limit, Maybe, Me, S};
 use crate::App;
@@ -25,12 +26,6 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 const GROUP_MAX: usize = 200;
-
-pub fn follows(app: &App, who: &str, whom: &str) -> bool {
-    let mut t = vec![whom.to_string()];
-    t.extend(identity::root_of(app, whom));
-    app.db.run(|c| { for x in &t { if c.query_row("SELECT 1 FROM follows WHERE account=? AND target=?", [who, x], |_| Ok(())).optional()?.is_some() { return Ok(true) } } Ok(false) }).unwrap_or(false)
-}
 
 // ---------- message keys
 
@@ -176,10 +171,10 @@ pub async fn create(State(app): S, Me(a): Me, Json(q): Json<Create>) -> Api<Json
                 if blocked(&app, &to, &a) { return Err(err::coded(403, "E_CLOSED")) }
                 if blocked(&app, &a, &to) { return Err(err::coded(403, "E_UNBLOCK")) }
                 let rule: String = app.db.run(|c| c.query_row("SELECT dm FROM accounts WHERE address=?", [&to], |r| r.get(0)))?;
-                if rule == "none" || (rule == "followed" && !follows(&app, &to, &a)) { return Err(err::coded(403, "E_CLOSED")) }
+                if rule == "none" || (rule == "subs" && !tied(&app, &to, &a)) { return Err(err::coded(403, "E_CLOSED")) }
                 if !has_key(&app, &to) { return Err(err::coded(409, "E_NO_KEY")) }
             }
-            let st = if follows(&app, &to, &a) { "active" } else { "request" };
+            let st = if tied(&app, &to, &a) { "active" } else { "request" };
             put(Some(pair), None, vec![(a.clone(), "member", "active"), (to, "member", st)], 1)
         }
         "shop" => {
@@ -192,7 +187,7 @@ pub async fn create(State(app): S, Me(a): Me, Json(q): Json<Create>) -> Api<Json
         }
         "group" => {
             let mut people = vec![(a.clone(), "owner", "active")];
-            for k in q.keys.keys().filter(|k| **k != a) { let t = find(&app, k).filter(|t| t == k && may_add(&app, &a, t)).ok_or_else(|| err::coded(403, "E_CLOSED"))?; let st = if follows(&app, &t, &a) { "active" } else { "request" }; people.push((t, "member", st)); }
+            for k in q.keys.keys().filter(|k| **k != a) { let t = find(&app, k).filter(|t| t == k && may_add(&app, &a, t)).ok_or_else(|| err::coded(403, "E_CLOSED"))?; let st = if tied(&app, &t, &a) { "active" } else { "request" }; people.push((t, "member", st)); }
             if people.len() > GROUP_MAX { return Err(err::coded(409, "E_FULL")) }
             put(None, None, people, 1)
         }
@@ -209,7 +204,7 @@ fn plain_meta(m: &str) -> Api<()> { let v: Value = serde_json::from_str(m).map_e
 /// Whether `by` may put `who` into a group: not when blocked, nor when `who` takes no strangers.
 fn may_add(app: &App, by: &str, who: &str) -> bool {
     let rule: String = app.db.run(|c| c.query_row("SELECT dm FROM accounts WHERE address=?", [who], |r| r.get(0))).unwrap_or_else(|_| "none".into());
-    has_key(app, who) && !blocked(app, who, by) && (rule == "all" || (rule == "followed" && follows(app, who, by)))
+    has_key(app, who) && !blocked(app, who, by) && (rule == "all" || (rule == "subs" && tied(app, who, by)))
 }
 
 #[derive(Deserialize)]
@@ -394,7 +389,7 @@ pub async fn add(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Json
     if who_in(&app, &id).len() + q.keys.len() > GROUP_MAX { return Err(err::coded(409, "E_FULL")) }
     for (p, b) in &q.keys {
         if !may_add(&app, &a, p) || b.len() > 1000 { return Err(err::coded(403, "E_CLOSED")) }
-        let st = if follows(&app, p, &a) { "active" } else { "request" };
+        let st = if tied(&app, p, &a) { "active" } else { "request" };
         app.db.tx(|c| -> rusqlite::Result<()> { c.execute("INSERT INTO members(talk,account,state,from_seq,read_seq,at) VALUES(?1,?2,?3,?4,?4,?5) ON CONFLICT DO UPDATE SET state=?3, role='member', from_seq=?4, read_seq=?4, hidden=0 WHERE state IN ('left','removed','pending')", params![id, p, st, t.seq, now()])?; c.execute("INSERT OR REPLACE INTO talk_keys VALUES(?,?,?,?,?)", params![id, t.epoch, p, a, b])?; Ok(()) })?;
     }
     tell(&app, &t, "talk", json!({"id": id}));

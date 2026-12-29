@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use k256::ecdsa::SigningKey;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -143,6 +143,33 @@ pub fn closed(app: &App, project: &str) { for s in get(app, "project=? AND state
 fn paid(s: &Sub) -> support::Paid<'_> { support::Paid { plan: &s.id, chain: s.chain, root: &s.root, payer: &s.payer, to: &s.to, work: s.work.as_deref(), project: s.project.as_deref(), account: &s.account, name: &s.name, words: &s.words, seen: &s.seen } }
 fn took(app: &App, s: &Sub, month: i64, tx: &str) { let _ = app.db.run(|c| c.execute("INSERT OR IGNORE INTO charges VALUES(?,?,?)", params![s.id, month, tx])); }
 
+// ---------- what an author asks, and who has subscribed to whom
+
+/// A price: at least what makes a monthly charge worth its fee on the chain, which this site pays.
+pub fn priced(v: Option<String>) -> Api<Option<String>> { v.map(|v| v.parse::<u128>().ok().filter(|v| (LEAST..=1_000_000_000_000).contains(v)).map(|v| v.to_string()).ok_or_else(|| err::form("price"))).transpose() }
+pub fn price(app: &App, root: &str) -> Option<String> { app.db.run(|c| c.query_row("SELECT amount FROM prices WHERE root=?", [root], |r| r.get(0)).optional()).ok().flatten() }
+#[derive(Deserialize)]
+pub struct Price { amount: Option<String> }
+/// It binds whoever subscribes from now on; who has subscribed already pays what they signed.
+pub async fn set_price(State(app): S, Me(a): Me, Path(root): Path<String>, Json(q): Json<Price>) -> Api<Json<Value>> {
+    let root = root.to_lowercase();
+    if identity::root_of(&app, &a).as_deref() != Some(&root) { return Err(err::forbidden("not the author")) }
+    let p = priced(q.amount)?;
+    app.db.run(|c| match &p { Some(p) => c.execute("INSERT OR REPLACE INTO prices VALUES(?,?,?)", params![root, p, now()]), None => c.execute("DELETE FROM prices WHERE root=?", [&root]) })?;
+    app.bus.say(format!("author:{root}"), "author", json!({"root": root}));
+    Ok(Json(json!({"price": p})))
+}
+/// Authors and projects this account has subscribed to. One that has ended stays until the month
+/// that was paid for is over.
+pub fn held(app: &App, a: &str) -> Vec<(String, Option<String>)> {
+    app.db.run(|c| { let mut s = c.prepare("SELECT root,project FROM subs WHERE account=?1 AND (state='active' OR state NOT IN ('failed','opening') AND last_month>=?2) GROUP BY root,project ORDER BY min(began)")?; let r = s.query_map(params![a, month_of(now())], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r }).unwrap_or_default()
+}
+/// Whether one of the two has subscribed to the other. Who subscribed without telling the author
+/// their name is left out, or this would tell it.
+pub fn tied(app: &App, a: &str, b: &str) -> bool {
+    [(a, b), (b, a)].iter().any(|(x, y)| identity::root_of(app, y).is_some_and(|r| app.db.run(|c| c.query_row("SELECT 1 FROM subs WHERE account=? AND root=? AND state='active' AND name<>'' LIMIT 1", [x, &r.as_str()], |_| Ok(())).optional()).ok().flatten().is_some()))
+}
+
 // ---------- beginning
 
 fn contract(app: &App, chain: u64) -> Api<(&ChainCtx, &str, &Trigger)> {
@@ -182,6 +209,8 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     let salt = q.salt.trim_start_matches("0x").to_lowercase();
     if salt.len() != 64 || hex_decode(&salt).is_none() || q.deadline < now() || q.deadline > now() + 7200 { return Err(err::form("terms")) }
     let author = match support::payable(&app, &root, q.work.as_deref(), q.project.as_deref()).await? { Ok((a, _)) => a, Err(v) => return Err(ApiError::new(409, "E_NOT_NOW", v["no"].as_str().unwrap_or(""))) };
+    let asked = match q.project.as_deref() { Some(p) => projects::load(&app, p).and_then(|p| p.price), None => price(&app, &root) }.ok_or_else(|| err::coded(409, "E_NO_PRICE"))?;
+    if asked != amount.to_string() { return Err(err::coded(409, "E_PRICE")) }
     let to = author.payout.as_ref().map(|p| p.address.clone()).ok_or_else(|| err::missing("address"))?;
     if to == payer { return Err(err::form("yourself")) }
     if !get(&app, "root=? AND payer=? AND project IS ? AND state IN ('active','opening')", params![root, payer, q.project]).is_empty() { return Err(err::coded(409, "E_SUBSCRIBED")) }

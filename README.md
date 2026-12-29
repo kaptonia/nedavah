@@ -47,7 +47,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/grants.rs` | chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
 | `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |
-| `web/js/rank.js` | what to show today, worked out in the browser |
+| `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
 A real deployment needs a `config.toml` with its chains and their nodes, a secret, the address of the default guild, and for monthly support the contract's address and a file with the trigger key; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.

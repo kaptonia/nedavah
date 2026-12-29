@@ -16,9 +16,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub struct Project { pub id: String, pub root: String, pub title: String, about: String, purpose: String, cover: Option<String>, works: Vec<String>, pub open: bool, at: i64, pub hidden: Option<String> }
-const COLS: &str = "id,root,title,about,purpose,cover,works,open,at,hidden";
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> { Ok(Project { id: r.get(0)?, root: r.get(1)?, title: r.get(2)?, about: r.get(3)?, purpose: r.get(4)?, cover: r.get(5)?, works: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), open: r.get(7)?, at: r.get(8)?, hidden: r.get(9)? }) }
+pub struct Project { pub id: String, pub root: String, pub title: String, about: String, purpose: String, cover: Option<String>, works: Vec<String>, pub price: Option<String>, pub open: bool, at: i64, pub hidden: Option<String> }
+const COLS: &str = "id,root,title,about,purpose,cover,works,price,open,at,hidden";
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> { Ok(Project { id: r.get(0)?, root: r.get(1)?, title: r.get(2)?, about: r.get(3)?, purpose: r.get(4)?, cover: r.get(5)?, works: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), price: r.get(7)?, open: r.get(8)?, at: r.get(9)?, hidden: r.get(10)? }) }
 pub fn load(app: &App, id: &str) -> Option<Project> { app.db.run(|c| c.query_row(&format!("SELECT {COLS} FROM projects WHERE id=?"), [id], row).optional()).ok().flatten() }
 /// A project is here while it is not taken down and its author is verified.
 fn here(app: &App, p: &Project) -> bool { p.hidden.is_none() && bindings::joined(app, &p.root) }
@@ -27,8 +27,8 @@ fn say(app: &App, root: &str) { app.bus.say(format!("author:{root}"), "author", 
 
 /// What a list shows. Without a cover of its own a project wears that of its newest work.
 fn brief(app: &App, p: &Project) -> Value {
-    let cover = p.cover.as_ref().map(|c| format!("/avatars/{c}.jpg")).or_else(|| gathered(app, p).iter().find_map(|w| w["thumb"].as_str().map(str::to_string)));
-    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "open": p.open, "at": p.at})
+    let cover = p.cover.as_ref().map(|c| format!("/avatars/{c}.jpg")).or_else(|| gathered(app, p).iter().find_map(|w| w["thumb"].as_str().or(w["picture"].as_str()).map(str::to_string)));
+    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "price": p.price, "open": p.open, "at": p.at})
 }
 /// Its works, newest first; one that is no longer on the site, or no longer this author's, is left out.
 fn gathered(app: &App, p: &Project) -> Vec<Value> {
@@ -42,6 +42,14 @@ pub fn of_root(app: &App, root: &str) -> Vec<Value> {
     let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects WHERE root=? AND hidden IS NULL ORDER BY open DESC, at DESC LIMIT 100"))?; let r = s.query_map([root], row)?.collect(); r }).unwrap_or_default();
     v.iter().filter(|p| here(app, p)).map(|p| { let mut x = brief(app, p); x["count"] = json!(gathered(app, p).len()); x }).collect()
 }
+/// Every project that takes support now, for the home page. In no order that means anything: the
+/// page turns them round by the day.
+pub async fn all(State(app): S, h: axum::http::HeaderMap) -> Api<axum::response::Response> {
+    let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects WHERE open=1 AND hidden IS NULL ORDER BY at DESC LIMIT 500"))?; let r = s.query_map([], row)?.collect(); r })?;
+    Ok(works::tagged(&h, json!({"projects": v.iter().filter(|p| here(&app, p)).map(|p| { let mut x = brief(&app, p); x["count"] = json!(gathered(&app, p).len()); x["works"] = json!(p.works); x["author"] = works::face_of(&app, &p.root); x }).collect::<Vec<_>>()})))
+}
+/// The works of a project that are on the site.
+pub fn works_of(app: &App, id: &str) -> Vec<Value> { load(app, id).filter(|p| here(app, p)).map(|p| gathered(app, &p)).unwrap_or_default() }
 /// The projects a work belongs to.
 pub fn of_work(app: &App, work: &str, root: &str) -> Vec<Value> {
     let v: Vec<Project> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM projects p WHERE root=? AND hidden IS NULL AND EXISTS(SELECT 1 FROM json_each(p.works) WHERE value=?) ORDER BY open DESC, at DESC LIMIT 5"))?; let r = s.query_map([root, work], row)?.collect(); r }).unwrap_or_default();
@@ -65,9 +73,9 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
 // ---------- the author's side
 
 #[derive(Deserialize)]
-pub struct Write { title: String, #[serde(default)] about: String, #[serde(default)] purpose: String, cover: Option<String>, works: Vec<String> }
+pub struct Write { title: String, #[serde(default)] about: String, #[serde(default)] purpose: String, cover: Option<String>, works: Vec<String>, price: Option<String> }
 fn text(s: &str, most: usize) -> String { s.lines().map(|l| clean(l, most)).collect::<Vec<_>>().join("\n").trim().chars().take(most).collect() }
-struct Clean { title: String, about: String, purpose: String, cover: Option<String>, works: String }
+struct Clean { title: String, about: String, purpose: String, cover: Option<String>, works: String, price: Option<String> }
 fn check(app: &App, root: &str, q: Write) -> Api<Clean> {
     let title = clean(&q.title, 40);
     if title.is_empty() { return Err(err::form("title")) }
@@ -75,7 +83,7 @@ fn check(app: &App, root: &str, q: Write) -> Api<Clean> {
     let mut w = vec![];
     for x in q.works { if works::author_of(app, &x).as_deref() != Some(root) { return Err(err::coded(403, "E_NOT_YOURS")) } if !w.contains(&x) { w.push(x) } }
     if let Some(c) = &q.cover { if app.db.run(|d| d.query_row("SELECT 1 FROM images WHERE sha=?", [c], |_| Ok(())).optional())?.is_none() { return Err(err::form("cover")) } }
-    Ok(Clean { title, about: text(&q.about, 1000), purpose: text(&q.purpose, 300), cover: q.cover, works: json!(w).to_string() })
+    Ok(Clean { title, about: text(&q.about, 1000), purpose: text(&q.purpose, 300), cover: q.cover, works: json!(w).to_string(), price: monthly::priced(q.price)? })
 }
 fn author(app: &App, a: &str) -> Api<String> { identity::root_of(app, a).filter(|r| bindings::joined(app, r)).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR")) }
 fn own(app: &App, a: &str, id: &str) -> Api<Project> { let p = load(app, id).filter(|p| p.hidden.as_deref() != Some("author")).ok_or_else(|| err::missing("project"))?; if author(app, a)? != p.root { return Err(err::forbidden("not the author")) } Ok(p) }
@@ -85,7 +93,7 @@ pub async fn make(State(app): S, Me(a): Me, Json(q): Json<Write>) -> Api<Json<Va
     let c = check(&app, &root, q)?;
     if app.db.run(|d| d.query_row("SELECT count(*) FROM projects WHERE root=? AND hidden IS NULL", [&root], |r| r.get::<_, i64>(0)))? >= 100 { return Err(err::form("too many")) }
     let id = hex_encode(&random::<8>()?);
-    app.db.run(|d| d.execute("INSERT INTO projects(id,root,title,about,purpose,cover,works,open,at) VALUES(?,?,?,?,?,?,?,1,?)", params![id, root, c.title, c.about, c.purpose, c.cover, c.works, now()]))?;
+    app.db.run(|d| d.execute("INSERT INTO projects(id,root,title,about,purpose,cover,works,price,open,at) VALUES(?,?,?,?,?,?,?,?,1,?)", params![id, root, c.title, c.about, c.purpose, c.cover, c.works, c.price, now()]))?;
     say(&app, &root);
     Ok(Json(json!({"id": id})))
 }
@@ -93,7 +101,7 @@ pub async fn edit(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Jso
     limit(&app, &a, "project", 10)?;
     let p = own(&app, &a, &id)?;
     let c = check(&app, &p.root, q)?;
-    app.db.run(|d| d.execute("UPDATE projects SET title=?,about=?,purpose=?,cover=?,works=? WHERE id=?", params![c.title, c.about, c.purpose, c.cover, c.works, id]))?;
+    app.db.run(|d| d.execute("UPDATE projects SET title=?,about=?,purpose=?,cover=?,works=?,price=? WHERE id=?", params![c.title, c.about, c.purpose, c.cover, c.works, c.price, id]))?;
     say(&app, &p.root);
     Ok(Json(json!({"id": id})))
 }

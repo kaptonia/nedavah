@@ -101,9 +101,9 @@ pub fn cards(app: &App, who: &[String]) -> HashMap<String, Value> {
 }
 fn mine(app: &App, a: &str) -> Api<Value> {
     let mut v = card(app, a);
-    app.db.run(|c| c.query_row("SELECT kind,bio,dm,receipts,handle_at,supports_shown,created_at FROM accounts WHERE address=?", [a], |r| {
+    app.db.run(|c| c.query_row("SELECT kind,bio,dm,receipts,handle_at,supports_shown,created_at,home FROM accounts WHERE address=?", [a], |r| {
         v["kind"] = json!(r.get::<_, String>(0)?); v["bio"] = json!(r.get::<_, String>(1)?); v["dm"] = json!(r.get::<_, String>(2)?); v["receipts"] = json!(r.get::<_, bool>(3)?);
-        v["handleAt"] = json!(r.get::<_, Option<i64>>(4)?); v["supportsShown"] = json!(r.get::<_, bool>(5)?); v["created"] = json!(r.get::<_, i64>(6)?); Ok(())
+        v["handleAt"] = json!(r.get::<_, Option<i64>>(4)?); v["supportsShown"] = json!(r.get::<_, bool>(5)?); v["created"] = json!(r.get::<_, i64>(6)?); v["home"] = json!(r.get::<_, String>(7)?); Ok(())
     }))?;
     v["unread"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM notices WHERE account=? AND read=0", [a], |r| r.get::<_, i64>(0)))?);
     v["admin"] = json!(app.cfg.admins.iter().any(|x| x == a));
@@ -113,11 +113,13 @@ fn mine(app: &App, a: &str) -> Api<Value> {
 pub async fn me(State(app): S, Me(a): Me) -> Api<Json<Value>> { Ok(Json(mine(&app, &a)?)) }
 
 #[derive(Deserialize)]
-pub struct Save { name: Option<String>, bio: Option<String>, dm: Option<String>, receipts: Option<bool>, #[serde(rename = "supportsShown")] shown: Option<bool> }
+pub struct Save { name: Option<String>, bio: Option<String>, dm: Option<String>, receipts: Option<bool>, #[serde(rename = "supportsShown")] shown: Option<bool>, home: Option<String> }
 pub async fn save(State(app): S, Me(a): Me, Json(q): Json<Save>) -> Api<Json<Value>> {
-    if q.dm.as_deref().is_some_and(|d| !["all", "followed", "none"].contains(&d)) { return Err(err::form("dm")) }
+    if q.dm.as_deref().is_some_and(|d| !["all", "subs", "none"].contains(&d)) { return Err(err::form("dm")) }
+    // Which of the two stands first on the home page.
+    if q.home.as_deref().is_some_and(|h| !["picks", "subs"].contains(&h)) { return Err(err::form("home")) }
     let bio = q.bio.map(|b| b.lines().map(|l| clean(l, 300)).collect::<Vec<_>>().join("\n").trim().chars().take(500).collect::<String>());
-    app.db.run(|c| c.execute("UPDATE accounts SET name=coalesce(?,name), bio=coalesce(?,bio), dm=coalesce(?,dm), receipts=coalesce(?,receipts), supports_shown=coalesce(?,supports_shown) WHERE address=?", params![q.name.map(|n| clean(&n, 30)), bio, q.dm, q.receipts, q.shown, a]))?;
+    app.db.run(|c| c.execute("UPDATE accounts SET name=coalesce(?,name), bio=coalesce(?,bio), dm=coalesce(?,dm), receipts=coalesce(?,receipts), supports_shown=coalesce(?,supports_shown), home=coalesce(?,home) WHERE address=?", params![q.name.map(|n| clean(&n, 30)), bio, q.dm, q.receipts, q.shown, q.home, a]))?;
     Ok(Json(mine(&app, &a)?))
 }
 
@@ -192,14 +194,12 @@ pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
 
 // ---------- notices
 
-/// Tells an account something. Nothing reaches a person from somebody they have blocked, and a
-/// follow is told once however often it is taken back and given again.
+/// Tells an account something. Nothing reaches a person from somebody they have blocked.
 pub fn notice(app: &App, to: &str, kind: &str, data: Value) { notice_of(app, to, kind, data, false) }
 /// `instead`: it stands in the place of one not read yet.
 pub fn notice_of(app: &App, to: &str, kind: &str, data: Value, instead: bool) {
     if let Some(f) = data["from"].as_str() {
         if blocked(app, to, f) { return }
-        if kind == "follow" && app.db.run(|c| c.query_row("SELECT 1 FROM notices WHERE account=? AND kind='follow' AND json_extract(data,'$.from')=?", [to, f], |_| Ok(())).optional()).ok().flatten().is_some() { return }
     }
     let id = app.db.run(|c| { if c.query_row("SELECT 1 FROM accounts WHERE address=?", [to], |_| Ok(())).optional()?.is_none() { return Ok(None) } c.execute("INSERT INTO notices(account,kind,data,at) VALUES(?,?,?,?)", params![to, kind, data.to_string(), now()])?; Ok(Some(c.last_insert_rowid())) }).ok().flatten();
     if let Some(id) = id { app.bus.me(to, "notice", json!({"id": id, "kind": kind, "instead": instead})) }
@@ -217,31 +217,28 @@ pub async fn notices_read(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     Ok(Json(json!({})))
 }
 
-// ---------- following, keeping, blocking
+// ---------- keeping, blocking
 
 pub async fn lists(State(app): S, Me(a): Me) -> Api<Json<Value>> {
     let col = |sql: &str| app.db.run(|c| { let mut s = c.prepare(sql)?; let r = s.query_map([&a], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>(); r });
-    let (f, s) = (col("SELECT target FROM follows WHERE account=? ORDER BY at DESC")?, col("SELECT work FROM saves WHERE account=? ORDER BY at DESC")?);
-    let p = col("SELECT DISTINCT root FROM supports WHERE account=? ORDER BY id DESC")?;
+    let s = col("SELECT work FROM saves WHERE account=? ORDER BY at DESC")?;
     let l = col("SELECT work FROM likes WHERE account=? AND held=1 ORDER BY at DESC LIMIT 500")?;
-    let who: Vec<String> = f.iter().filter(|t| !identity_follow(&app, t)).cloned().collect();
-    let cards = cards(&app, &who);
-    Ok(Json(json!({"follows": f, "saves": s, "likes": l, "supports": p, "people": cards, "works": crate::works::cards(&app, &s)})))
+    let p = col("SELECT DISTINCT root FROM supports WHERE account=? ORDER BY id DESC")?;
+    let authors: Vec<String> = col("SELECT root FROM shelf WHERE account=? ORDER BY at DESC")?.into_iter().filter(|r| crate::bindings::joined(&app, r)).collect();
+    let subs: Vec<Value> = crate::monthly::held(&app, &a).into_iter().map(|(root, project)| json!({"root": root, "project": project})).collect();
+    Ok(Json(json!({"saves": s, "likes": l, "supports": p, "subs": subs, "authors": authors, "works": crate::works::cards(&app, &s)})))
 }
 /// Everything the account signed for, what it told authors alone included.
 pub async fn stands(State(app): S, Me(a): Me) -> Api<Json<Value>> { Ok(Json(json!({"supports": crate::backers::by_account(&app, &a, true)}))) }
-fn identity_follow(app: &App, t: &str) -> bool { identity::kept(app, t).is_some() }
-/// A follow is of an identity's root, or of a site account that has none.
-pub async fn follow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> {
-    let t = address(&t)?;
-    if t == a || identity::root_of(&app, &a).as_deref() == Some(&t) { return Err(err::form("self")) }
-    let known = identity_follow(&app, &t) || app.db.run(|c| c.query_row("SELECT 1 FROM accounts WHERE address=?", [&t], |_| Ok(())).optional())?.is_some();
-    if !known { return Err(err::missing("account")) }
-    let n = app.db.run(|c| c.execute("INSERT OR IGNORE INTO follows VALUES(?,?,?)", params![a, t, now()]))?;
-    if n > 0 { let to = identity::kept(&app, &t).map(|x| x.0.here).unwrap_or_else(|| vec![t.clone()]); for h in to { notice(&app, &h, "follow", json!({"from": a})) } }
+pub async fn shelve(State(app): S, Me(a): Me, Path(r): Path<String>) -> Api<Json<Value>> {
+    let r = r.to_lowercase();
+    if identity::root_of(&app, &a).as_deref() == Some(&r) { return Err(err::form("self")) }
+    if !crate::bindings::joined(&app, &r) { return Err(err::missing("author")) }
+    app.db.run(|c| c.execute("INSERT OR IGNORE INTO shelf VALUES(?,?,?)", params![a, r, now()]))?;
     Ok(Json(json!({})))
 }
-pub async fn unfollow(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM follows WHERE account=? AND target=?", params![a, t.to_lowercase()]))?; Ok(Json(json!({}))) }
+pub async fn unshelve(State(app): S, Me(a): Me, Path(r): Path<String>) -> Api<Json<Value>> { app.db.run(|c| c.execute("DELETE FROM shelf WHERE account=? AND root=?", params![a, r.to_lowercase()]))?; Ok(Json(json!({}))) }
+pub fn shelved(app: &App, a: &str, root: &str) -> bool { app.db.run(|c| c.query_row("SELECT 1 FROM shelf WHERE account=? AND root=?", [a, root], |_| Ok(())).optional()).ok().flatten().is_some() }
 pub async fn block(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
     let w = address(&w)?;
     if w == a { return Err(err::form("self")) }
@@ -267,9 +264,7 @@ pub async fn person(State(app): S, Maybe(me): Maybe, Path(who): Path<String>) ->
     let (bio, dm, shown, at): (String, String, bool, i64) = app.db.run(|c| c.query_row("SELECT bio,dm,supports_shown,created_at FROM accounts WHERE address=?", [&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
     v["bio"] = json!(bio);
     v["created"] = json!(at);
-    let target = v["root"].as_str().unwrap_or(&a).to_string();
-    v["followers"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [&target], |r| r.get::<_, i64>(0)))?);
-    v["mayWrite"] = json!(match (&me, dm.as_str()) { (None, _) => true, (Some(m), _) if *m == a => false, (Some(m), _) if blocked(&app, &a, m) => false, (_, "none") => false, (Some(m), "followed") => crate::chat::follows(&app, &a, m), _ => true });
+    v["mayWrite"] = json!(match (&me, dm.as_str()) { (None, _) => true, (Some(m), _) if *m == a => false, (Some(m), _) if blocked(&app, &a, m) => false, (_, "none") => false, (Some(m), "subs") => crate::monthly::tied(&app, &a, m), _ => true });
     v["blocked"] = json!(me.as_ref().is_some_and(|m| blocked(&app, m, &a)));
     v["badges"] = json!(crate::badges::kept(&app, &a));
     if shown { v["supports"] = json!(crate::backers::by_account(&app, &a, false)) }

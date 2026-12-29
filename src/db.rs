@@ -43,12 +43,15 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts(
   address TEXT PRIMARY KEY, kind TEXT NOT NULL, handle TEXT UNIQUE, handle_at INTEGER, name TEXT NOT NULL DEFAULT '',
   bio TEXT NOT NULL DEFAULT '', avatar TEXT, dm TEXT NOT NULL DEFAULT 'all', receipts INTEGER NOT NULL DEFAULT 1,
-  supports_shown INTEGER NOT NULL DEFAULT 1, wears TEXT, suspended INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  supports_shown INTEGER NOT NULL DEFAULT 1, wears TEXT, home TEXT NOT NULL DEFAULT 'picks', suspended INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS old_handles(handle TEXT PRIMARY KEY, address TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL, message TEXT NOT NULL, data TEXT, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS images(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS follows(account TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,target));
+-- Authors a reader wants to find again: seen by that reader alone, told to nobody, counted nowhere.
+CREATE TABLE IF NOT EXISTS shelf(account TEXT NOT NULL, root TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,root));
+-- What an author asks for a month. Without a price there is no subscribing.
+CREATE TABLE IF NOT EXISTS prices(root TEXT PRIMARY KEY, amount TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS saves(account TEXT NOT NULL, work TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,work));
 -- What an author wrote beside a work, and who likes the work. A like taken back is held=0.
 CREATE TABLE IF NOT EXISTS notes(work TEXT PRIMARY KEY, root TEXT NOT NULL, body TEXT NOT NULL, pics TEXT NOT NULL, at INTEGER NOT NULL, edited INTEGER, hidden TEXT);
@@ -103,7 +106,7 @@ CREATE TABLE IF NOT EXISTS charges(sub TEXT NOT NULL, month INTEGER NOT NULL, tx
 CREATE INDEX IF NOT EXISTS supports_project ON supports(project);
 CREATE INDEX IF NOT EXISTS supports_account ON supports(account);
 -- A project: some of an author's works under one purpose.
-CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, purpose TEXT NOT NULL, cover TEXT, works TEXT NOT NULL, open INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, purpose TEXT NOT NULL, cover TEXT, works TEXT NOT NULL, price TEXT, open INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
 CREATE INDEX IF NOT EXISTS projects_root ON projects(root);
 -- What a page said a coming payment is for, and the payments that were for a project.
 CREATE TABLE IF NOT EXISTS meant(id TEXT PRIMARY KEY, project TEXT NOT NULL, chain INTEGER NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, payer TEXT, nots TEXT NOT NULL, next INTEGER NOT NULL, after INTEGER NOT NULL, until INTEGER NOT NULL);

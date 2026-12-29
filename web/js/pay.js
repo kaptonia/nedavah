@@ -5,9 +5,11 @@ import { go } from './main.js';
 import { open, amounts, purse, noWallet, fine, dest, line, part } from './give.js';
 import * as W from './wallet.js';
 import { subscribe, canSubscribe } from './sub.js';
+/* 没有定价的不能订阅；定了的，价钱写在键下面 */
+export const keys = (price, once, monthly) => { const on = price && canSubscribe(); return [el('div', { class: 'pays' }, btn(S.pay.key, once, 'support'), on && btn(S.sub.key, monthly, 'subscribe')), on && el('p', { class: 'hint center' }, S.sub.asks(usdc(price)))]; };
 export function supportKey(a, w) {
   if (!a.payout) return el('p', { class: 'note' }, S.pay.noAddress); if (a.enough) return el('div', { class: 'enough' }, el('b', {}, S.pay.enough), el('small', {}, S.pay.enoughSub));
-  return el('div', { class: 'pays' }, btn(S.pay.key, () => support(a.root, w?.id), 'support'), canSubscribe() && btn(S.sub.key, () => subscribe(a.root, w?.id), 'subscribe'));
+  return keys(a.price, () => support(a.root, w?.id), () => subscribe(a.root, w?.id));
 }
 export const supportProject = id => go(`/p/${id}/support`);
 export const support = (root, work) => go(`/a/${root}/support` + (work ? '?work=' + work : ''));

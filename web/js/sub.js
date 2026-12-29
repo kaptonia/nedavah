@@ -1,14 +1,17 @@
 /* 订阅：读者在钱包里签两次名，一次允许合约从 USDC 余额里扣，一次确认条款。条款在这里拼好，签什么钱包里看得见。
    合约每月至多扣一次，金额与收款地址都写死在条款里；站点只决定这个月扣不扣。 */
-import { el, put, api, icon, btn, S, why, toast, act, errLine, clearErr, store, usdc, units, checksum, grouped, copyKey, day, seg, empty, confirm, nowS, short, avatar, bones } from './util.js';
+import { el, put, api, icon, btn, S, why, toast, act, errLine, clearErr, store, usdc, units, checksum, grouped, copyKey, day, seg, empty, confirm, nowS, short, avatar, bones, sheet } from './util.js';
 import { conf, me, signedIn, pickWallet } from './session.js';
 import { go } from './main.js';
 import { live } from './live.js';
-import { open, amounts, purse, noWallet, fine, dest, line, part } from './give.js';
+import { open, purse, noWallet, fine, dest, line, part } from './give.js';
 import * as W from './wallet.js';
 const LEAST = 1000000n, chainsOf = () => conf.chains.filter(c => c.monthly), domain = c => ({ name: 'nedavah monthly', version: '1', chainId: c.id, verifyingContract: checksum(c.monthly) });
 export const canSubscribe = () => chainsOf().length > 0;
 const TERMS = [['payer', 'address'], ['to', 'address'], ['amount', 'uint96'], ['months', 'uint8'], ['trigger', 'address'], ['salt', 'uint256'], ['deadline', 'uint256']], PERMIT = [['owner', 'address'], ['spender', 'address'], ['value', 'uint256'], ['nonce', 'uint256'], ['deadline', 'uint256']];
+/* 订阅价由作者自己定，空着就是不开放订阅。最低一元：每月扣款的链上手续费由站点付 */
+export const priceInput = v => el('input', { class: 'inp', name: 'price', inputmode: 'decimal', maxlength: 10, 'aria-label': S.sub.priceOf, placeholder: S.sub.unset, value: v ? usdc(v).replace(/,/g, '') : '' }), priceBox = i => el('div', { class: 'pricebox' }, i, el('span', {}, 'USDC')), priceIn = i => { const t = i.value.trim(); if (!t) return null; const u = units(t); if (!u || u < LEAST || u > 1000000000000n) { i.focus(); throw { say: S.sub.least }; } return String(u); };
+export function setPrice(a, done) { const i = priceInput(a.price); i.setAttribute('autofocus', ''); const s = sheet({ title: S.sub.priceOf, body: [priceBox(i), el('p', { class: 'hint' }, S.sub.priceNote), errLine()], foot: [btn(S.cancel, () => s.close()), act(S.save, async () => { clearErr(s.box); await api(`/authors/${a.root}/price`, { method: 'PUT', body: { amount: priceIn(i) } }); s.close(); done(); })] }); }
 export const subscribeProject = id => go(`/p/${id}/subscribe`);
 export const subscribe = (root, work) => go(`/a/${root}/subscribe` + (work ? '?work=' + work : ''));
 /* 下次扣款日，与站点同一个算法：下个月的同一天，最晚 24 日 */
@@ -22,23 +25,23 @@ export async function forProject(page, id) {
 async function run(page, root, project) {
   const g = await open(page, root, project ? () => S.sub.toProject(project.title) : S.sub.to, S.sub.lede, project); if (!g) return; const { host, get, stop, toHome } = g, work = project ? null : g.work, name = project ? project.title : g.name; let p = g.p;
   const already = async () => me.v && (await api('/subs').catch(() => ({ subs: [] }))).subs.some(x => x.root === root && (x.project?.id || null) === (project?.id || null) && ['active', 'opening'].includes(x.state)), have = () => stop(project ? S.sub.alreadyProject : S.sub.already, toHome(), el('a', { class: 'btn primary', href: '/me/subs' }, S.sub.mine));
-  if (await already()) return have();
-  const chains = chainsOf(), last = store.get('pay', {}), one = { amount: '5', other: false, months: 12, who: 'none', chain: chains.find(c => c.id === last.chain) || chains[0], w: null, from: null, bal: null };
-  const left = el('div', { class: 'subpick' }), card = el('aside', { class: 'subcard' }), err = errLine(), foot = el('div', { class: 'subgo' }), rows = el('dl', { class: 'subrows' }), held = el('div'), to = dest(), sums = amounts(one, S.sub.each, () => paint()); to.aim(p.to);
-  const units1 = () => { const u = units(one.amount); return u && u >= LEAST && u <= 1000000000000n ? u : null; };
+  const price = project ? project.price : g.a.price; if (!price) return stop(S.sub.noPrice, toHome()); if (await already()) return have();
+  const chains = chainsOf(), last = store.get('pay', {}), one = { months: 12, who: 'none', chain: chains.find(c => c.id === last.chain) || chains[0], w: null, from: null, bal: null };
+  const left = el('div', { class: 'subpick' }), card = el('aside', { class: 'subcard' }), err = errLine(), foot = el('div', { class: 'subgo' }), rows = el('dl', { class: 'subrows' }), held = el('div'), to = dest(); to.aim(p.to);
+  const units1 = () => BigInt(price);
   const terms = [3, 6, 12].map(n => el('button', { type: 'button', class: 'pick', role: 'radio', 'data-n': n, onclick: () => { one.months = n; paint(); } }, el('b', {}, n), el('small', {}, S.sub.unit)));
   const nm = el('input', { class: 'inp', name: 'name', maxlength: 30, 'aria-label': S.sub.name, placeholder: S.sub.name, value: me.v?.name || '' }), wd = el('input', { class: 'inp', name: 'words', maxlength: 140, 'aria-label': S.sub.words, placeholder: S.sub.words }), signed = el('div', { class: 'subname', hidden: true }, nm, wd), whose = el('p', { class: 'hint' }, S.sub.who.none);
-  put(left, part(S.sub.each, sums.box), part(S.sub.months, el('div', { class: 'picks three', role: 'radiogroup', 'aria-label': S.sub.months }, terms)), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })),
+  put(left, part(S.sub.priceOf, el('p', { class: 'asked' }, el('b', {}, usdc(price)), ' USDC')), part(S.sub.months, el('div', { class: 'picks three', role: 'radiogroup', 'aria-label': S.sub.months }, terms)), chains.length > 1 && part(S.pay.chain, seg(chains.map(c => [c.id, c.name]), one.chain.id, v => { one.chain = W.chainOf(v); one.bal = null; paint(); balance(); })),
     el('section', { class: 'subsign' }, el('h2', {}, S.pay.nameTitle), seg([['none', S.pay.noName], ['quiet', S.pay.quietly], ['open', S.pay.openly]], 'none', v => { one.who = v; signed.hidden = v === 'none'; put(whose, S.sub.who[v]); if (v !== 'none') nm.focus(); }), whose, signed));
   put(card, rows, held, err, foot, el('p', { class: 'hint' }, S.sub.tip), fine(S.sub.fine, el('ul', { class: 'dots' }, S.sub.tips.map(t => el('li', {}, t))), el('dl', {}, el('dt', {}, S.pay.address), to.d, el('dt', {}, S.sub.contract), el('dd', {}, grouped(checksum(one.chain.monthly)), copyKey(checksum(one.chain.monthly))))));
   put(host, g.top, el('div', { class: 'subgrid' }, left, card));
   function paint() {
-    const u = units1(); sums.paint(); for (const t of terms) t.setAttribute('aria-checked', String(+t.dataset.n === one.months));
-    put(rows, line(S.sub.today, u ? usdc(u) + ' USDC' : '—', 'big'), line(S.sub.after, u ? S.sub.monthly(usdc(u)) : '—'), line(S.sub.nextAt, day(nextDay())), line(S.sub.whole(one.months), u ? S.sub.atMost(usdc(u * BigInt(one.months))) : '—')); clearErr(card); key();
+    const u = units1(); for (const t of terms) t.setAttribute('aria-checked', String(+t.dataset.n === one.months));
+    put(rows, line(S.sub.today, usdc(u) + ' USDC', 'big'), line(S.sub.after, S.sub.monthly(usdc(u))), line(S.sub.nextAt, day(nextDay())), line(S.sub.whole(one.months), S.sub.atMost(usdc(u * BigInt(one.months))))); clearErr(card); key();
   }
   function key() {
     put(held, one.w && purse(one, change));
-    put(foot, one.w ? act(S.sub.go, send, 'primary lg full', { disabled: !units1() }) : act(S.pay.connect, connect, 'primary lg full')); if (one.other && one.amount && !units1()) { err.textContent = S.sub.least; err.classList.add('on'); }
+    put(foot, one.w ? act(S.sub.go, send, 'primary lg full') : act(S.pay.connect, connect, 'primary lg full'));
   }
   const balance = async () => { if (one.w) { const w = one.w; one.bal = await W.balances(one.chain, one.from).catch(() => null); if (one.w === w && !busy) key(); } }; let busy = false;
   async function connect() { if (!(await W.wallets()).length) return put(foot, noWallet()); await signedIn(); if (await already()) return have(); const w = await pickWallet(); one.from = await W.connect(w); one.w = w; one.bal = null; key(); balance(); }
@@ -47,7 +50,7 @@ async function run(page, root, project) {
   /* 签名与上链，一步一步亮起来 */
   const steps = list => { const l = list.map(t => el('li', {}, el('i'), t)), o = el('ol', { class: 'substeps' }, l), at = n => l.forEach((x, i) => { x.className = i < n ? 'ok' : i === n ? 'now' : ''; put(x.firstChild, i < n ? icon('check', 14, 2.8) : i === n ? el('span', { class: 'spin sm' }) : null); }); at(0); return { o, at }; };
   async function send() {
-    clearErr(card); const u = units1(), c = one.chain; if (!u) throw { say: S.sub.least }; if (one.who !== 'none' && !nm.value.trim()) { nm.focus(); throw { say: S.sub.needName }; }
+    clearErr(card); const u = units1(), c = one.chain; if (one.who !== 'none' && !nm.value.trim()) { nm.focus(); throw { say: S.sub.needName }; }
     const n = await get(); if (n.no) { g.no(n); throw { quiet: true }; }; if (n.to !== p.to) { p = n; to.aim(p.to); card.querySelector('.subfine').open = true; throw { say: S.pay.changed }; }
     const b = await W.balances(c, one.from).catch(() => null); if (b && b.usdc < u) throw { say: S.pay.short2(usdc(u - b.usdc), c.name) };
     const q = await api(`/subs/before?chain=${c.id}&payer=${one.from}`), deadline = q.now + 3600, need = BigInt(q.owed) + u * BigInt(one.months), salt = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, '0')).join(''), ask = BigInt(q.allowed) < need; await W.useChain(one.w, c);

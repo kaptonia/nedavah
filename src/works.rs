@@ -139,6 +139,32 @@ fn of_account(app: &App, p: &str, h: &str, stable: Option<&str>) -> Vec<Value> {
     v.iter().map(|r| brief(app, r)).collect()
 }
 
+#[derive(Deserialize)]
+pub struct Older { before: Option<String> }
+/// What the authors and projects this account has subscribed to have put up, the latest first,
+/// every one of them.
+pub async fn stream(State(app): S, Me(a): Me, axum::extract::Query(q): axum::extract::Query<Older>) -> Api<Json<Value>> {
+    const PAGE: usize = 30;
+    let held = crate::monthly::held(&app, &a);
+    let key = |w: &Value| (w["added"].as_i64().unwrap_or(0), w["id"].as_str().unwrap_or("").to_string());
+    let (at, id) = match &q.before { Some(b) => { let (t, i) = b.split_once('-').ok_or_else(|| err::form("before"))?; (t.parse().map_err(|_| err::form("before"))?, i.to_string()) } None => (i64::MAX, String::new()) };
+    let mut all: HashMap<String, Value> = HashMap::new();
+    // An author's own come first: what is theirs is not said again as a project's.
+    for (root, _) in held.iter().filter(|x| x.1.is_none()) {
+        for b in bindings::of_root(&app, root).iter().filter(|b| b.state == "ok") {
+            let v: Vec<Row> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM works w WHERE EXISTS(SELECT 1 FROM (SELECT ?1 platform, ?2 handle, ?3 stable_id) b WHERE {}) AND hidden IS NULL AND (added_at<?4 OR added_at=?4 AND id<?5) ORDER BY added_at DESC, id DESC LIMIT 31", bindings::SAME))?; let r = s.query_map(params![b.platform, b.handle, b.stable, at, id], row)?.collect(); r })?;
+            for r in v { let w = brief(&app, &r); if w["root"] == root.as_str() { all.insert(w["id"].as_str().unwrap_or("").into(), w); } }
+        }
+    }
+    for (_, p) in &held { let Some(p) = p else { continue }; for mut w in crate::projects::works_of(&app, p) { let k = key(&w); if k < (at, id.clone()) && !all.contains_key(&k.1) { w["project"] = json!({"id": p, "title": crate::projects::title(&app, p)}); all.insert(k.1, w); } } }
+    let mut v: Vec<Value> = all.into_values().collect();
+    v.sort_by_key(|w| std::cmp::Reverse(key(w)));
+    let more = v.len() > PAGE;
+    v.truncate(PAGE);
+    let next = v.last().filter(|_| more).map(|w| { let (t, i) = key(w); format!("{t}-{i}") });
+    Ok(Json(json!({"works": v, "next": next, "subs": held.len()})))
+}
+
 pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Api<Json<Value>> {
     let r = load(&app, &id).ok_or_else(|| err::missing("work"))?;
     if r.hidden.as_deref() == Some("author") { return Err(err::missing("work")) }
@@ -229,7 +255,7 @@ pub async fn unlink(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): J
 
 // ---------- the public directory: what the reader's own device recommends from
 
-fn tagged(h: &HeaderMap, v: Value) -> Response {
+pub fn tagged(h: &HeaderMap, v: Value) -> Response {
     let b = v.to_string();
     let e = format!("\"{}\"", hex_encode(&sha256(b.as_bytes())[..8]));
     if h.get(header::IF_NONE_MATCH).and_then(|x| x.to_str().ok()) == Some(e.as_str()) { return (StatusCode::NOT_MODIFIED, [(header::ETAG, e)]).into_response() }
@@ -264,7 +290,7 @@ pub fn author_json(app: &App, root: &str) -> Value {
     let accounts: Vec<Value> = b.iter().map(|x| { let mut v = bindings::public(x); if let Some(s) = a.accounts.iter().find(|s| s.platform == x.platform && s.handle == x.handle) { v["since"] = json!(s.since); v["written"] = json!(s.written); } v }).collect();
     let here: Vec<Value> = a.here.iter().map(|x| card(app, x)).filter(|c| c.get("handle").is_some()).collect();
     json!({"root": root, "name": a.name.clone().or_else(|| b.iter().find(|x| x.state == "ok").and_then(|x| x.display.clone())), "named": a.name.is_some(), "since": a.since, "payout": a.payout, "accounts": accounts, "verified": b.iter().any(|x| x.state == "ok"), "here": here, "avatar": face(app, &a, &b),
-        "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "followers": app.db.run(|c| c.query_row("SELECT count(*) FROM follows WHERE target=?", [root], |r| r.get::<_, i64>(0))).unwrap_or(0)})
+        "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "price": crate::monthly::price(app, root)})
 }
 pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
     let root = root.to_lowercase();
@@ -285,7 +311,7 @@ pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -
     v["backs"] = json!(a.here.iter().flat_map(|x| crate::backers::by_account(&app, x, false)).collect::<Vec<_>>());
     v["rooms"] = json!(crate::chat::rooms_of(&app, &root));
     v["mine"] = json!(me.as_ref().is_some_and(|m| a.here.contains(m)));
-    v["following"] = json!(me.as_ref().is_some_and(|m| crate::chat::follows(&app, m, &root)));
+    v["shelved"] = json!(me.as_ref().is_some_and(|m| accounts::shelved(&app, m, &root)));
     Ok(Json(v))
 }
 

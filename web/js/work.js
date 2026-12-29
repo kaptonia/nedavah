@@ -2,7 +2,7 @@ import { el, put, add, api, icon, btn, S, why, toast, sheet, act, errLine, clear
 import { me, needLogin, needHandle, onMe, named } from './session.js';
 import { live } from './live.js';
 import { title, go } from './main.js';
-import { cover, row } from './home.js';
+import { cover, row, topicLink } from './home.js';
 import { support, supportKey } from './pay.js';
 import { report } from './report.js';
 import { inProject } from './projects.js';
@@ -27,7 +27,7 @@ function head(w, off) {
   const open = { href: w.url, target: '_blank', rel: 'noopener noreferrer' };
   return el('section', { class: 'whead' }, w.thumb && el('a', { class: 'big', ...open, 'aria-label': S.work.open(pname(w.platform)) }, cover(w)), el('h1', {}, w.title), el('p', { class: 'sub' }, S.kind[w.kind] || '', ' · ', w.platform === 'web' ? w.handle || new URL(w.url).host : pname(w.platform), w.repost ? el('span', { class: 'tag' }, w.platform === 'github' ? S.work.fork : S.work.repost) : null, w.gone ? el('span', { class: 'tag bad' }, S.work.gone(day(w.gone))) : null),
     el('div', { class: 'keys' }, el('a', { class: 'btn primary', ...open }, S.work.open(w.platform === 'web' ? S.work.origin : pname(w.platform)), icon('out', 16)), marks(w, off), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: e => menu(e.currentTarget, [{ text: S.share, icon: 'link', go: () => navigator.share ? navigator.share({ title: w.title, url: location.href }).catch(() => { }) : navigator.clipboard.writeText(location.href).then(() => toast(S.copied)) }, w.mine && { text: w.note ? S.note2.editIt : S.note2.write, icon: 'book', go: () => go(`/w/${w.id}/note`) }, w.mine && { text: S.work.topics, icon: 'edit', go: () => topics(w) }, w.mine && { text: S.work.withdraw, icon: 'trash', danger: 1, go: async () => { if (await confirm({ title: S.work.withdraw, text: S.work.withdrawSay, yes: S.work.withdraw, danger: 1 })) try { await api('/works/' + w.id, { method: 'DELETE' }); go('/a/' + w.author.root); } catch (e) { toast(why(e)); } } }, !w.mine && { text: S.report, icon: 'flag', danger: 1, go: () => report('work', w.id) }, !w.mine && w.note && { text: S.note2.report, icon: 'flag', danger: 1, go: () => report('note', w.id) }]) }, icon('more'))),
-    w.topics.length ? el('div', { class: 'chips' }, w.topics.map(t => el('span', { class: 'chip still' }, t))) : null);
+    w.topics.length ? el('div', { class: 'chips' }, w.topics.map(t => topicLink(t))) : null);
 }
 /* 作者一栏 */
 function author(w, draw) {

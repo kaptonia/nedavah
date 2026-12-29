@@ -89,9 +89,11 @@ async fn guard(State(app): S, mut r: Request, next: Next) -> Response {
     let most = if write { 300 } else { 1500 } * if app.cfg.sample { 10 } else { 1 };
     if r.uri().path().starts_with("/api/") && !free && !app.limits.take(&who, if write { "write" } else { "read" }, most) { return headers(&app, err::coded(429, "E_RATE").into_response(), true) }
     r.extensions_mut().insert(Visitor(who));
-    let api = r.uri().path().starts_with("/api/");
-    let res = next.run(r).await;
-    headers(&app, res, api)
+    let (api, apart) = (r.uri().path().starts_with("/api/"), r.uri().path() == "/js/apart.js");
+    let mut res = headers(&app, next.run(r).await, api);
+    // Where a reader's own code runs: it reaches no network, no page and nothing kept.
+    if apart { res.headers_mut().insert("content-security-policy", HeaderValue::from_static("default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'")); }
+    res
 }
 #[derive(Clone)]
 pub struct Visitor(pub String);
@@ -125,7 +127,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/me/avatar", post(accounts::avatar).delete(accounts::no_avatar))
         .route("/me/notices", get(accounts::notices).post(accounts::notices_read))
         .route("/me/lists", get(accounts::lists)).route("/me/supports", get(accounts::stands))
-        .route("/me/follows/{target}", put(accounts::follow).delete(accounts::unfollow))
+        .route("/me/authors/{root}", put(accounts::shelve).delete(accounts::unshelve)).route("/me/stream", get(works::stream))
         .route("/me/saves/{work}", put(notes::keep).delete(notes::unkeep)).route("/me/likes/{work}", put(notes::like).delete(notes::unlike))
         .route("/me/blocks/{who}", put(accounts::block).delete(accounts::unblock))
         .route("/me/blocks", get(accounts::blocks))
@@ -146,10 +148,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/authors/{root}", get(works::author))
         .route("/authors/{root}/check", post(works::check))
         .route("/authors/{root}/pay", get(support::pay))
+        .route("/authors/{root}/price", put(monthly::set_price))
         .route("/authors/{root}/enough", put(support::enough).delete(support::more))
         .route("/supports/challenge", post(support::challenge)).route("/supports", post(support::claim))
         .route("/supports/{id}", delete(support::hide))
-        .route("/projects", post(projects::make)).route("/projects/cover", post(projects::cover).layer(DefaultBodyLimit::max(9 << 20)))
+        .route("/projects", get(projects::all).post(projects::make)).route("/projects/cover", post(projects::cover).layer(DefaultBodyLimit::max(9 << 20)))
         .route("/projects/{id}", get(projects::show).put(projects::edit).delete(projects::withdraw)).route("/projects/{id}/open", put(projects::turn))
         .route("/projects/{id}/meant", post(projects::meant)).route("/meant/{key}", put(projects::told).delete(projects::unmeant))
         .route("/badges", get(badges::list).post(badges::make)).route("/badges/picture", post(badges::picture))

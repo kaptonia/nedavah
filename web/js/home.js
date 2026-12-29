@@ -1,10 +1,14 @@
-import { el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu } from './util.js';
-import { me, needLogin, onMe } from './session.js';
+import { el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu, store, nowS, ApiError } from './util.js';
+import { me, openLogin, onMe } from './session.js';
+import { live } from './live.js';
 import { go, title } from './main.js';
 import * as rank from './rank.js';
 let dir = null, at = 0;
-export async function directory(force) { if (dir && !force && Date.now() - at < 60000) return dir; const [w, a] = await Promise.all([api('/works'), api('/authors')]); at = Date.now(); return dir = { works: w.works, authors: a.authors }; }
-export const mine = async () => me.v ? api('/me/lists') : { follows: [], saves: [], likes: [], supports: [] };
+export async function directory(force) { if (dir && !force && Date.now() - at < 60000) return dir; const [w, a, p] = await Promise.all([api('/works'), api('/authors'), api('/projects')]); at = Date.now(); return dir = { works: w.works, authors: a.authors, projects: p.projects }; }
+export const mine = async () => me.v ? api('/me/lists') : { saves: [], likes: [], supports: [], subs: [], authors: [] };
+/* 「推荐」与「订阅」哪个在前：登录后记在账号里 */
+export const first = () => (me.v ? me.v.home : store.get('home')) === 'subs' ? 'subs' : 'picks';
+export async function setFirst(k) { if (me.v) me.v = await api('/me', { method: 'PUT', body: { home: k } }); else store.set('home', k); }
 
 /* 贴进来的、打进来的，都走这里 */
 export async function open(text) {
@@ -26,28 +30,55 @@ export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'ch
 export const row = (w, why, more) => el('article', { class: 'item' }, el('a', { class: 'hit', href: '/w/' + w.id }, cover(w), el('span', { class: 'txt' }, el('b', {}, w.title), w.line && el('span', { class: 'line1' }, w.line), meta(w), why && el('span', { class: 'why' }, why))), more);
 export const authorRow = a => el('a', { class: 'person line', href: '/a/' + a.root }, avatar(a, 44), el('div', {}, el('b', {}, el('bdi', {}, a.name || a.root.slice(0, 10)), tick(true), wears(a)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · '))), icon('go', 18));
 
-let box, query = '';
+/* 每天换一次次序，人人不同，不代表什么 */
+const roll = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }, turned = (l, key) => { const d = new Date(nowS() * 1000).toISOString().slice(0, 10) + (store.get('dice') || ''); return l.map(x => [roll(key(x) + d), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]); };
+export const topicLink = t => el('a', { class: 'chip still', href: '/topic?t=' + encodeURIComponent(t) }, t);
+let box, bar, query = '', off = [];
 export function find(q) { query = q; const i = document.querySelector('.ask textarea'); if (i) { i.value = q; draw(); } }
+const asked = () => { const v = new URLSearchParams(location.search).get('v'); return ['picks', 'subs', 'projects'].includes(v) ? v : first(); };
 async function draw() {
-  if (!box?.isConnected) return; const b = box; if (!b.childNodes.length) put(b, bones(4));
-  let d, m; try { [d, m] = await Promise.all([directory(), mine()]); } catch (e) { return put(b, empty(why(e), btn(S.retry, draw))); } if (!b.isConnected) return;
-  if (query) { const r = rank.search(query, d); return put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.found(query)), btn(S.home.clear, () => { query = ''; document.querySelector('.ask textarea').value = ''; draw(); }, 'ghost sm')), r.authors.length ? el('div', { class: 'list' }, r.authors.map(authorRow)) : null, r.works.length ? el('div', { class: 'list' }, r.works.map(w => row(w))) : null, !r.works.length && !r.authors.length && empty(S.home.nothing)); }
-  const a = new Map(d.authors.map(x => [x.root, x])), l = rank.today({ ...d, mine: m }), name = r => a.get(r)?.name || S.someone, R = rank.rule.get();
-  const say = ([k, v]) => ({ said: () => S.home.why.said(v), kind: () => S.home.why.said(S.kind[v] || v), support: () => S.home.why.support(name(v)), follow: () => S.home.why.follow(name(v)), via: () => S.home.why.via(name(v)), seenTopic: () => S.home.why.seenTopic(v), topic: () => S.home.why.topic(v), likedTopic: () => S.home.why.likedTopic(v), read: () => S.home.why.read, turn: () => R.text || m.supports.length || m.follows.length ? S.home.why.turn : S.home.why.turn0, new: () => S.home.why.new })[k]();
-  put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.today), btn([icon('tune', 17), R.text ? S.home.taste : S.home.tasteSet], taste, 'ghost sm')),
-    l.length ? [el('div', { class: 'list' }, l.map(({ w, why }) => { const e = row(w, say(why), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: x => menu(x.currentTarget, [{ text: S.home.not, icon: 'x', go: () => { rank.nope.add(w.id); e.classList.add('gone'); setTimeout(() => e.remove(), 220); } }, { text: S.home.source, icon: 'out', go: () => window.open(w.url, '_blank', 'noopener,noreferrer') }]) }, icon('more'))); return e; })), el('p', { class: 'end' }, S.home.end)] : empty(S.home.start));
+  if (!box?.isConnected) return; const b = box; off.forEach(f => f()); off = []; const v = query ? null : asked(); tabs(v); if (!b.childNodes.length || b.dataset.v !== String(v)) put(b, bones(4)); b.dataset.v = String(v);
+  try { if (query) { const d = await directory(), r = rank.search(query, d); if (b.isConnected && query) put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.found(query)), btn(S.home.clear, () => { query = ''; document.querySelector('.ask textarea').value = ''; draw(); }, 'ghost sm')), r.authors.length ? el('div', { class: 'list' }, r.authors.map(authorRow)) : null, r.works.length ? el('div', { class: 'list' }, r.works.map(w => row(w))) : null, !r.works.length && !r.authors.length && empty(S.home.nothing)); } else await { picks, subs, projects }[v](b); }
+  catch (e) { if (b.isConnected) put(b, empty(why(e), btn(S.retry, draw))); if (!(e instanceof ApiError)) console.error(e); }
 }
-/* 我的兴趣：一句话变规则，变成了什么摊开给人改 */
-function taste() {
-  const r = structuredClone(rank.rule.get()), t = el('textarea', { class: 'ta', rows: 3, maxlength: 300, placeholder: S.taste.hint }, r.text), out = el('div', { class: 'rules' });
-  const chips = (k, label, name = x => x) => r[k].length ? el('div', { class: 'chips' }, el('span', { class: 'k' }, label), r[k].map(x => el('button', { type: 'button', class: 'chip', 'aria-label': S.remove + ' ' + name(x), onclick: () => { r[k] = r[k].filter(y => y !== x); paint(); } }, name(x), icon('x', 13)))) : null;
-  const paint = () => put(out, chips('yes', S.taste.yes), chips('kinds', S.taste.kinds, k => S.kind[k] || k), chips('no', S.taste.no)); t.addEventListener('input', () => { Object.assign(r, rank.parse(t.value)); paint(); }); paint();
-  const s = sheet({ title: S.home.taste, body: [t, out, el('div', { class: 'box flat' }, el('div', { class: 'row' }, el('span', { class: 'v' }, S.taste.seen(rank.seen.all().length)), btn(S.taste.forget, e => { rank.seen.clear(); toast(S.taste.forgot); s.close(); draw(); }, 'ghost sm'))), el('p', { class: 'hint' }, S.taste.local)], foot: [btn(S.cancel, () => s.close()), btn(S.save, () => { rank.rule.set({ ...r, text: t.value.trim() }); s.close(); draw(); }, 'primary')] }); t.focus();
+const still = (b, v) => b.isConnected && !query && b.dataset.v === v;
+function tabs(v) {
+  if (!v) return put(bar); const f = first(), dot = el('i', { class: 'dot2', hidden: true });
+  put(bar, el('nav', { class: 'tabs' }, [f, f === 'picks' ? 'subs' : 'picks', 'projects'].map(k => el('a', { href: k === f ? '/' : '/?v=' + k, class: k === v ? 'on' : '', 'aria-current': k === v ? 'page' : null, onclick: e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); e.stopPropagation(); history.replaceState(history.state, '', k === f ? '/' : '/?v=' + k); draw(); } }, S.home.tab[k], k === 'subs' && dot))), el('a', { class: 'btn ghost sm', href: '/tune' }, icon('tune', 17), S.home.tune));
+  if (me.v && v !== 'subs') api('/me/stream').then(r => { dot.hidden = !(r.works[0]?.added > store.get('stream', 0)); }).catch(() => { });
+}
+/* 推荐 */
+async function picks(b) {
+  const [d, m] = await Promise.all([directory(), mine()]), { list, bad } = await rank.today(d, m); if (!still(b, 'picks')) return;
+  const a = new Map(d.authors.map(x => [x.root, x])), p = new Map(d.projects.map(x => [x.id, x])), name = r => a.get(r)?.name || S.someone, R = rank.rule.get(), y = S.home.why, W = { said: v => y.said(v), kind: v => y.said(S.kind[v] || v), sub: v => y.sub(name(v)), subProject: v => y.subProject(p.get(v)?.title || ''), support: v => y.support(name(v)), via: v => y.via(name(v)), seenTopic: v => y.seenTopic(v), topic: v => y.topic(v), likedTopic: v => y.likedTopic(v), read: () => y.read, turn: () => R.text || m.supports.length || m.subs.length ? y.turn : y.turn0, new: () => y.new };
+  const say = w => Array.isArray(w) ? W[w[0]]?.(w[1]) : w, item = ({ w, why }) => { const e = row(w, say(why), el('button', { type: 'button', class: 'iconbtn', 'aria-label': S.more, onclick: x => menu(x.currentTarget, [{ text: S.home.not, icon: 'x', go: () => { rank.nope.add(w.id); e.classList.add('gone'); setTimeout(() => e.remove(), 220); } }, { text: S.home.source, icon: 'out', go: () => window.open(w.url, '_blank', 'noopener,noreferrer') }]) }, icon('more'))); return e; };
+  const n = new Map(); for (const w of d.works) for (const t of w.topics || []) n.set(t, (n.get(t) || 0) + 1); const topics = turned([...n.keys()].filter(t => n.get(t) > 1), t => t).slice(0, 10);
+  put(b, bad && el('p', { class: 'note' }, icon('warn', 17), S.tune.fell(bad === 'slow' ? S.tune.slow : bad), el('a', { href: '/tune' }, S.edit)), topics.length > 2 && el('div', { class: 'topics' }, topics.map(topicLink)), list.length ? [el('div', { class: 'list' }, list.slice(0, 5).map(item)), meet(d, m), list.length > 5 && el('div', { class: 'list' }, list.slice(5).map(item)), el('p', { class: 'end' }, S.home.end)] : empty(S.home.start));
+}
+/* 认识创作者：每天几位，订阅过的不再介绍 */
+function meet(d, m) {
+  const near = new Set(m.subs.filter(s => !s.project).map(s => s.root)), of = r => d.works.filter(w => w.root === r), l = turned(d.authors.filter(a => a.root !== me.v?.root && !near.has(a.root) && of(a.root).length), a => a.root + 'meet').sort((a, b) => !!b.bio - !!a.bio).slice(0, 3); if (l.length < 2) return null;
+  return el('section', { class: 'meet' }, el('h2', {}, S.home.meet), el('div', { class: 'rail' }, l.map(a => el('a', { href: '/a/' + a.root }, el('span', { class: 'person' }, avatar(a, 42), el('span', {}, el('b', {}, el('bdi', {}, a.name || S.someone), tick(true)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · ')))), el('span', { class: 'bio' }, a.bio || of(a.root)[0].title), el('span', { class: 'three' }, of(a.root).sort((x, y) => !!(y.thumb || y.picture) - !!(x.thumb || x.picture)).slice(0, 3).map(cover))))));
+}
+/* 订阅：订阅的作者与项目的新作，按时间排，一件不漏 */
+async function subs(b) {
+  if (!me.v) return put(b, empty(S.home.subsLogin, btn(S.in.go, () => openLogin(), 'primary'))); let r = await api('/me/stream'); if (!still(b, 'subs')) return; await directory().catch(() => { }); if (r.works[0]) store.set('stream', r.works[0].added);
+  const list = el('div', { class: 'list' }), foot = el('div', { class: 'center' }), more = () => { list.append(...r.works.map(w => row(w, w.project && S.home.why.subProject(w.project.title)))); put(foot, r.next && act(S.more2, async () => { r = await api('/me/stream?before=' + r.next); more(); }, 'ghost')); }; more();
+  put(b, r.works.length ? [list, foot] : empty(r.subs ? S.home.subsNone : S.home.subsEmpty)); const l = (await mine()).subs, again = () => { clearTimeout(again.t); again.t = setTimeout(() => still(b, 'subs') && draw(), 400); }, roots = new Set(l.map(s => s.root)); if (!still(b, 'subs')) return; off.push(...[...roots].slice(0, 80).map(x => live.topic('author:' + x)), live.on('author', d => roots.has(d.root) && again()), live.on('sub', again));
+}
+/* 项目 */
+async function projects(b) {
+  const { pcover } = await import('./projects.js'), l = turned((await directory()).projects, p => p.id); if (!still(b, 'projects')) return; let n = 0; const g = el('div', { class: 'pcards' }), foot = el('div', { class: 'center' }), more = () => { g.append(...l.slice(n, n += 20).map(p => el('a', { class: 'pcard', href: '/p/' + p.id }, pcover(p), el('b', {}, p.title), p.about && el('span', { class: 'line2' }, p.about.split('\n')[0]), el('span', { class: 'by' }, avatar(p.author, 22), el('bdi', {}, p.author.name || S.someone), el('small', {}, S.proj.count(p.count)))))); put(foot, n < l.length && btn(S.more2, more, 'ghost')); }; more(); put(b, l.length ? [g, foot] : empty(S.home.noProjects));
+}
+/* 一个主题下的作品 */
+export async function topic(page) {
+  const t = (new URLSearchParams(location.search).get('t') || '').slice(0, 40), host = el('div', { class: 'wrap col' }); put(page, host); title(t); put(host, bones(4)); let d; try { d = await directory(); } catch (e) { return put(host, empty(why(e))); } const l = d.works.filter(w => (w.topics || []).includes(t)).sort((a, b) => (b.published || b.added) - (a.published || a.added));
+  put(host, el('h1', { class: 'ptitle' }, t), l.length ? el('div', { class: 'list' }, l.map(w => row(w))) : empty(S.home.nothing));
 }
 export default async function (page) {
   title(''); const t = el('textarea', { rows: 1, placeholder: S.home.ask, 'aria-label': S.home.ask, enterkeyhint: 'go', autocomplete: 'off', spellcheck: 'false' }), fire = () => { const v = t.value.trim(); if (!v) return t.focus(); query = ''; open(v); };
   const size = () => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; }; t.addEventListener('input', () => { size(); if (query && !t.value.trim()) { query = ''; draw(); } }); t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); fire(); } }); t.addEventListener('paste', () => setTimeout(() => { if (/https?:\/\/\S+/.test(t.value) && t.value.trim().split(/\s+/).length < 12) fire(); }));
-  box = el('section', { class: 'today', 'aria-live': 'polite' }); if (query) { t.value = query; }
-  put(page, el('div', { class: 'wrap col' }, el('section', { class: 'hero' }, el('h1', {}, el('span', {}, S.home.h1), el('span', {}, S.home.h2)), el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); fire(); } }, t, el('button', { class: 'btn primary', 'aria-label': S.home.go }, icon('go', 20, 2.2)))), box));
-  await draw(); const off = onMe(draw); return () => { off(); };
+  bar = el('div', { class: 'homebar' }); box = el('section', { class: 'today' }); if (query) { t.value = query; }
+  put(page, el('div', { class: 'wrap col' }, el('section', { class: 'hero' }, el('h1', {}, el('span', {}, S.home.h1), el('span', {}, S.home.h2)), el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); fire(); } }, t, el('button', { class: 'btn primary', 'aria-label': S.home.go }, icon('go', 20, 2.2)))), bar, box));
+  await draw(); const o = onMe(draw); return () => { o(); off.forEach(f => f()); off = []; };
 }
