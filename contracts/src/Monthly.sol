@@ -16,7 +16,7 @@ interface ICompany {
 /// from then on the author may come for the agreed amount, straight from the reader's wallet to
 /// the author's, at most once in a calendar month (UTC) until the last month agreed.
 ///
-/// Two people have a part in a plan and nobody else: the reader, who can end it at any moment,
+/// Two parties have a part in a plan and nobody else: the reader, who can end it at any moment,
 /// and the author, who can take a month, let it go by, or end it. The author cannot take more,
 /// nor twice in a month, nor for a month gone by, nor after the end. There is no owner, no
 /// upgrade and no way to change a plan, and the contract never holds a coin.
@@ -24,10 +24,11 @@ interface ICompany {
 /// The author may be a company: `to` is then its ledger, which cannot come by itself. Whoever
 /// holds a seat or manages there at that moment may come in its stead, and what they take goes
 /// to the ledger and nowhere else. Ending plans cannot be undone, so that is for the company's
-/// own address, which acts by a passed proposal and in no other way.
+/// own address, which calls a function here by a passed proposal and in no other way.
 contract Monthly {
     /// Two words. `last` and `end` count months from year 0; `end` is 0 once cancelled. `round` is
-    /// the round of `to` the plan was opened in.
+    /// the round of `to` the plan was opened in: a plan whose round is behind `rounds(to)` is over,
+    /// whatever its `end` says.
     struct Plan {
         address payer;
         uint96 amount;
@@ -51,7 +52,9 @@ contract Monthly {
     event Opened(bytes32 indexed id, address indexed payer, address indexed to, uint96 amount, uint24 first, uint24 end);
     /// Follows the token's own Transfer of the same payment.
     event Charged(bytes32 indexed id, uint24 month);
-    /// The author came, and the reader's wallet had too little or no longer allows it.
+    /// The author came and the payment did not go through: the reader's wallet had too little or no
+    /// longer allows it, or the coin refused it for a reason of its own. The plan is as it was, and
+    /// the month can be tried again while it lasts.
     event Missed(bytes32 indexed id, uint24 month);
     event Cancelled(bytes32 indexed id, address by);
     /// Every plan opened for `to` until now has ended.
@@ -79,9 +82,10 @@ contract Monthly {
     /// The name of a plan. The reader is part of it, so nobody can take a name before them.
     function idOf(address payer, bytes32 salt) public pure returns (bytes32) { return keccak256(abi.encode(payer, salt)); }
 
-    /// Opens a plan of the caller's and pays the first month.
+    /// Opens a plan of the caller's and pays the first month. The payee is never this contract: no
+    /// entry of it takes a coin in.
     function open(bytes32 salt, address to, uint96 amount, uint8 months) public returns (bytes32 id) {
-        if (to == address(0) || to == msg.sender || amount == 0 || months == 0 || months > MOST_MONTHS) revert BadTerms();
+        if (to == address(0) || to == address(this) || to == msg.sender || amount == 0 || months == 0 || months > MOST_MONTHS) revert BadTerms();
         id = idOf(msg.sender, salt);
         if (plans[id].payer != address(0)) revert Used();
         uint24 m = monthOf(block.timestamp);
@@ -102,6 +106,7 @@ contract Monthly {
     /// The author, or somebody of the company, takes this month from as many readers as are named. One whose month is not due,
     /// or whose plan has ended, is passed over; one who cannot pay is marked, and can be tried
     /// again while the month lasts. A month that is not taken while it lasts is never taken.
+    /// A plan that is not theirs to take, or was never opened, undoes the whole list.
     function charge(bytes32[] calldata ids) external returns (uint256 taken) {
         uint24 m = monthOf(block.timestamp);
         address known;
@@ -130,6 +135,7 @@ contract Monthly {
     }
 
     /// Ends plans for good. Each by its reader, or by its author, or by the company itself.
+    /// One that is not theirs to end, or was never opened, undoes the whole list.
     function cancel(bytes32[] calldata ids) external {
         for (uint256 i; i < ids.length; i++) {
             Plan storage p = plans[ids[i]];
@@ -162,7 +168,7 @@ contract Monthly {
         return c != address(0) && who == c;
     }
 
-    /// The company a ledger belongs to; zero where `to` is a person's wallet.
+    /// The company a ledger belongs to; zero where `to` names no company.
     function _companyOf(address to) private view returns (address) {
         if (to.code.length == 0) return address(0);
         (bool ok, bytes memory out) = to.staticcall(abi.encodeCall(ILedger.company, ()));

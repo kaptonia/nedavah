@@ -138,8 +138,9 @@ contract MonthlyTest is Test {
     function company2() internal returns (Company co, bytes32 id, address led) { co = new Company(); led = address(co.ledger()); vm.prank(reader); id = m.open(bytes32(uint256(11)), led, 5e6, 12); }
     /// Somebody with a seat in two companies takes for both in one go, and each gets its own.
     function test_two_companies_in_one_go() public { (Company a, bytes32 x, address la) = company(); (Company b, bytes32 y, address lb) = company2(); b.seat(seat, true); vm.warp(civil(2027, 2, 25)); bytes32[] memory l = new bytes32[](3); l[0] = x; l[1] = y; l[2] = x; vm.prank(seat); assertEq(m.charge(l), 10e6); assertEq(c.balanceOf(la), 10e6); assertEq(c.balanceOf(lb), 10e6); b.seat(seat, false); vm.warp(civil(2027, 3, 25)); vm.prank(seat); vm.expectRevert(Monthly.NotAllowed.selector); m.charge(l); a; }
-    /// A payee whose code answers nonsense is a payee without a company.
-    function test_odd_answers_open_nothing(uint8 k, address x) public { address odd = address(new Odd(k % 7)); vm.assume(x != odd && x != reader && x != address(0)); vm.prank(reader); bytes32 id = m.open(bytes32(uint256(12)), odd, 5e6, 12); vm.warp(civil(2027, 1, 25)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge{gas: 3e6}(one(id)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancelAll{gas: 3e6}(odd); vm.prank(odd); assertEq(m.charge(one(id)), 5e6); }
+    /// A payee whose code answers nonsense is a payee without a company. (The one that answers 2 to
+    /// everything names the address 2 its company, which nobody can call from; nobody else is let in.)
+    function test_odd_answers_open_nothing(uint8 k, address x) public { address odd = address(new Odd(k % 7)); vm.assume(x != odd && x != reader && x != address(0) && x != address(2)); vm.prank(reader); bytes32 id = m.open(bytes32(uint256(12)), odd, 5e6, 12); vm.warp(civil(2027, 1, 25)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.charge{gas: 3e6}(one(id)); vm.prank(x); vm.expectRevert(Monthly.NotAllowed.selector); m.cancelAll{gas: 3e6}(odd); vm.prank(odd); assertEq(m.charge(one(id)), 5e6); }
 
     // ---- whatever happens
 

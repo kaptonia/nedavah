@@ -4,7 +4,7 @@ Creators add their own works; readers support them directly.
 
 Works stay where they were published. This site keeps links, what creators write beside them, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
 
-A prototype. It runs on a test chain; nothing is deployed, and the monthly contract has not been audited.
+A prototype. It runs on a test chain; nothing is deployed. The monthly contract has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
 
 ## Run the sample
 
@@ -23,7 +23,7 @@ Ctrl-C stops it all; `node tools/world.mjs` goes on from there.
 ```
 cargo test
 node tools/words.mjs               # both languages have every word, every error has one
-(cd contracts && forge test --offline)   # monthly support, the contract
+(cd contracts && ./identity.sh)          # monthly support, the contract: its tests, and its bytes against CODEHASH.md
 node tools/md-check.mjs            # what the notes' Markdown turns into
 node tools/attacks.mjs             # attacks that once worked, replayed
 node tools/months.mjs              # subscriptions through several months; moves the sample's clock
@@ -45,6 +45,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/company.rs`, `web/js/company.js` | Chelek companies: their pages and projects, each act by a proposal of the company's own, written here and read back from the chain |
 | `src/backers.rs`, `web/js/backers.js` | who stands behind a creator or a project, and behind whom an account stands |
 | `src/badges.rs`, `web/js/badges.js` | badges creators design and give to people who supported them |
+| `docs/nedavah-monthly-v1.md`, `joint/`, `deploy/` | what the monthly contract is to do and hold to, its tests against the real Chelek contracts, and how it is put on the chain |
 | `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the creator's |
 | `src/grants.rs`, `web/js/records.js` | Zikaron records of a work's source file, one to each version, and chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |

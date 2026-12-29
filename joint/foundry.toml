@@ -1,0 +1,28 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["lib"]
+# The company's side is compiled here under the settings of the CHELEK
+# standard's own foundry.toml, word for word, so that the bytes are those of
+# its CODEHASH.md; test/Real.t.sol checks them against that table. Monthly is
+# never compiled here: its bytes are read from the build of ../contracts.
+solc = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+bytecode_hash = "none"
+cbor_metadata = false
+fs_permissions = [
+  { access = "read", path = "./" },
+  { access = "read", path = "../contracts" },
+]
+
+[fuzz]
+runs = 256
+
+[invariant]
+runs = 64
+depth = 32
+fail_on_revert = false
