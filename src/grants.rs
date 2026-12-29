@@ -198,7 +198,9 @@ fn state(hops: &[Hop], me: Option<&str>, origin: Origin, t: i64) -> (&'static st
         Origin::NoAuthor => return ("origin-unverified", None),
         Origin::Author(root, rec) => {
             if hops[0].issuer != root { return ("other-issuer", Some(0)) }
-            match rec { None => return ("no-record", None), Some(c) if hops.iter().any(|h| h.work != c) => return ("other-work", None), _ => {} }
+            if rec.is_empty() { return ("no-record", None) }
+            // Any version of the original will do, and every hop is about the same one.
+            if !rec.contains(&hops[0].work) || hops.iter().any(|h| h.work != hops[0].work) { return ("other-work", None) }
         }
     }
     let late = |h: &Hop| h.to.is_some_and(|x| t > x);
@@ -211,10 +213,10 @@ fn state(hops: &[Hop], me: Option<&str>, origin: Origin, t: i64) -> (&'static st
     if let Some((i, _)) = hops.iter().enumerate().filter_map(|(i, h)| h.to.map(|x| (i, x))).min_by_key(|x| x.1).filter(|x| x.1 - t < WEEK) { return ("soon", Some(i)) }
     ("ok", None)
 }
-enum Origin { None, NoAuthor, Author(String, Option<String>) }
+enum Origin { None, NoAuthor, Author(String, Vec<String>) }
 fn origin_of(app: &App, w: Option<&str>) -> Origin {
     let Some(w) = w.filter(|w| works::title(app, w).is_some()) else { return Origin::None };
-    match works::author_of(app, w) { None => Origin::NoAuthor, Some(r) => { let c = app.db.run(|c| c.query_row("SELECT content FROM records WHERE work=? AND root=?", [w, &r], |x| x.get::<_, String>(0)).optional()).ok().flatten(); Origin::Author(r, c) } }
+    match works::author_of(app, w) { None => Origin::NoAuthor, Some(r) => { let c = app.db.run(|c| { let mut s = c.prepare("SELECT content FROM records WHERE work=? AND root=?")?; let v = s.query_map([w, &r], |x| x.get::<_, String>(0))?.collect(); v }).unwrap_or_default(); Origin::Author(r, c) } }
 }
 
 struct Kept { badge: String, pile: Vec<u8>, origin: Option<String>, hops: Vec<Hop>, terms: Value, at: i64, checked: Option<i64>, by: String, state: String, failed: Option<i64> }
@@ -323,78 +325,147 @@ pub async fn watch(app: Arc<App>) {
         for w in &todo { again(&app, w).await; record_again(&app, w).await; }
         tick += 1;
         if tick.is_multiple_of(2) || woke { let all: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grants")?; let r = s.query_map([], |r| r.get(0))?.collect(); r }).unwrap_or_default(); for w in all { settle(&app, &w) } }
-        let waiting: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT work FROM records WHERE state<>'ok' AND coalesce(checked_at,0)<? LIMIT 10")?; let r = s.query_map([t - 15], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        let waiting: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT DISTINCT work FROM records WHERE state<>'ok' AND coalesce(checked_at,0)<? LIMIT 10")?; let r = s.query_map([t - 15], |r| r.get(0))?.collect(); r }).unwrap_or_default();
         for w in waiting { record_again(&app, &w).await }
     }
 }
 
-// ---------- the record of an original
+// ---------- the records of a work's source file
 
+/// So many versions of one work, and so many to a page.
+const VERSIONS: usize = 100;
+const PAGE: i64 = 20;
+struct Rec { id: String, seq: u64, content: String, note: Option<String>, whole: bool, by: String }
+fn seq(e: &Accepted) -> u64 { match e { Accepted::V1(e) => e.seq, Accepted::V2(e) => e.seq } }
+fn many(v: &[String]) -> Api<Vec<Vec<u8>>> { if v.is_empty() || v.len() > VERSIONS { return Err(err::form("files")) } v.iter().map(|f| base64::engine::general_purpose::STANDARD.decode(f).map_err(|_| err::form("file"))).collect() }
+/// The records in the files handed in: record files, authorization files that carry some, or
+/// entries themselves. An original that came along is not kept.
+fn found(files: Vec<Vec<u8>>) -> Api<Vec<Rec>> {
+    let mut pile: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for raw in files {
+        if raw.starts_with(b"zikaron-kit-file/1") {
+            let en = kit::parse_one_file(&raw).map_err(|_| err::coded(422, "E_PACKAGE"))?;
+            if !matches!(kit::verify_kit(&en), kit::KitVerdict::Ok { .. }) { return Err(err::coded(422, "E_PACKAGE")) }
+            for (p, x) in &en { if p.starts_with("entries/") { if let Ok(e) = doc::accept(x) { pile.insert(e.id_hex(), x.clone()); } } }
+        } else {
+            let s = raw.iter().position(|c| *c == b'{').map(|i| raw[i..].to_vec()).unwrap_or_default();
+            let s: Vec<u8> = String::from_utf8_lossy(&s).trim_end().as_bytes().to_vec();
+            let e = doc::accept(&s).map_err(|_| err::coded(422, "E_NOT_RECORD"))?;
+            pile.insert(e.id_hex(), s);
+        }
+    }
+    let mut v: Vec<Rec> = pile.values().filter_map(|x| doc::accept(x).ok()).filter(|e| kind(e) == "history").filter_map(|e| Some(Rec { id: e.id_hex(), seq: seq(&e), by: signer(&e), content: text(&e, "content")?, note: text(&e, "note_md").map(|n| crate::resolve::clean(&n, 100)), whole: e.body().member("mode").and_then(|m| m.member("mark")).and_then(Z::as_str) == Some("bytes-sha256/1") })).collect();
+    if v.is_empty() { return Err(err::coded(422, "E_NOT_RECORD")) }
+    v.sort_by_key(|x| x.seq);
+    Ok(v)
+}
+/// Those of them that the identity signed itself, by a key it has or had.
+fn own_only(app: &App, root: &str, v: Vec<Rec>) -> Api<(Vec<Rec>, Vec<String>)> {
+    let keys = identity::kept(app, root).map(|x| x.0.keys).unwrap_or_default();
+    let v: Vec<Rec> = v.into_iter().filter(|x| keys.contains(&x.by)).collect();
+    if v.is_empty() { return Err(err::coded(422, "E_OTHER_ROOT")) }
+    Ok((v, keys))
+}
 #[derive(Deserialize)]
-pub struct SetRecord { file: String, entry: Option<String> }
-struct Rec { id: String, content: String, note: Option<String>, whole: bool }
-/// The author ties a Zikaron record to a work: from a record file, an authorization file that
-/// carries it, or the entry itself.
-pub async fn set_record(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r): Json<SetRecord>) -> Api<Json<Value>> {
+pub struct Look { files: Vec<String> }
+/// What is in the files, for the author to choose from. Nothing is kept.
+pub async fn look(State(app): S, Me(a): Me, Json(r): Json<Look>) -> Api<Json<Value>> {
+    limit(&app, &a, "grant", 12)?;
+    let root = identity::root_of(&app, &a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR"))?;
+    let (v, _) = own_only(&app, &root, found(many(&r.files)?)?)?;
+    Ok(Json(json!({"most": VERSIONS, "records": v.iter().map(|x| json!({"entry": x.id, "seq": x.seq, "content": x.content, "note": x.note})).collect::<Vec<_>>()})))
+}
+#[derive(Deserialize)]
+pub struct Chosen { entry: String, #[serde(default)] label: String }
+#[derive(Deserialize)]
+pub struct AddRecords { files: Vec<String>, entries: Vec<Chosen> }
+fn label(s: &str) -> String { crate::resolve::clean(s, 60) }
+/// The author ties records of the source file to a work, one to each version, when it is put up or
+/// at any time after.
+pub async fn add_records(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r): Json<AddRecords>) -> Api<Json<Value>> {
     limit(&app, &a, "grant", 12)?;
     if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
     let root = works::author_of(&app, &w).ok_or_else(|| err::missing("author"))?;
-    let raw = files(&[r.file])?.remove(0);
-    let mut pile: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    if raw.starts_with(b"zikaron-kit-file/1") {
-        let en = kit::parse_one_file(&raw).map_err(|_| err::coded(422, "E_PACKAGE"))?;
-        if !matches!(kit::verify_kit(&en), kit::KitVerdict::Ok { .. }) { return Err(err::coded(422, "E_PACKAGE")) }
-        for (p, x) in &en { if p.starts_with("entries/") { if let Ok(e) = doc::accept(x) { pile.insert(e.id_hex(), x.clone()); } } }
-    } else {
-        let s = raw.iter().position(|c| *c == b'{').map(|i| raw[i..].to_vec()).unwrap_or_default();
-        let s: Vec<u8> = String::from_utf8_lossy(&s).trim_end().as_bytes().to_vec();
-        let e = doc::accept(&s).map_err(|_| err::coded(422, "E_NOT_RECORD"))?;
-        pile.insert(e.id_hex(), s);
-    }
-    let rows: Vec<Rec> = pile.values().filter_map(|x| doc::accept(x).ok()).filter(|e| kind(e) == "history").filter_map(|e| Some(Rec { id: e.id_hex(), content: text(&e, "content")?, note: text(&e, "note_md").map(|n| crate::resolve::clean(&n, 100)), whole: e.body().member("mode").and_then(|m| m.member("mark")).and_then(Z::as_str) == Some("bytes-sha256/1") })).collect();
-    let one = match (&r.entry, rows.len()) {
-        (_, 0) => return Err(err::coded(422, "E_NOT_RECORD")),
-        (Some(id), _) => rows.iter().find(|x| x.id == *id).ok_or_else(|| err::missing("record"))?,
-        (None, 1) => &rows[0],
-        _ => return Ok(Json(json!({"choose": rows.iter().map(|x| json!({"entry": x.id, "content": x.content, "note": x.note})).collect::<Vec<_>>()}))),
-    };
-    let by = doc::accept(&pile[&one.id]).map(|e| signer(&e)).map_err(|_| err::form("record"))?;
-    let keys = identity::kept(&app, &root).map(|x| x.0.keys).unwrap_or_default();
-    if !keys.contains(&by) { return Err(err::coded(422, "E_OTHER_ROOT")) }
-    let facts = json!({"note": one.note, "whole": one.whole, "keys": keys});
-    app.db.tx(|c| -> rusqlite::Result<()> {
-        c.execute("INSERT OR REPLACE INTO records(work,root,entry,content,state,facts,at) VALUES(?,?,?,?,'waiting',?,?)", params![w, root, one.id, one.content, facts.to_string(), now()])?;
-        c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![one.id, w])?;
+    let (all, keys) = own_only(&app, &root, found(many(&r.files)?)?)?;
+    let mut v = vec![];
+    for c in &r.entries { v.push((all.iter().find(|x| x.id == c.entry).ok_or_else(|| err::missing("record"))?, label(&c.label))) }
+    if v.is_empty() { return Err(err::form("entries")) }
+    app.db.tx(|c| -> Api<()> {
+        for (x, l) in &v {
+            let facts = json!({"note": x.note, "whole": x.whole, "keys": keys});
+            c.execute("INSERT OR IGNORE INTO records(work,root,entry,seq,content,label,state,facts,at) VALUES(?,?,?,?,?,?,'waiting',?,?)", params![w, root, x.id, x.seq as i64, x.content, l, facts.to_string(), now()])?;
+            c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![x.id, w])?;
+        }
+        let n: i64 = c.query_row("SELECT count(*) FROM records WHERE work=?", [&w], |r| r.get(0))?;
+        if n > VERSIONS as i64 { return Err(err::coded(409, "E_RECORDS_FULL")) }
         Ok(())
     })?;
-    record_again(&app, &w).await;
-    for d in derived(&app, &w) { settle(&app, &d) }
-    said(&app, &w, None);
-    Ok(Json(record_json(&app, &w)))
+    // A few are read from the chain while the author waits; many go on by themselves.
+    if v.len() <= 3 { record_again(&app, &w).await } else { let (x, y) = (app.clone(), w.clone()); tokio::spawn(async move { record_again(&x, &y).await }); }
+    after(&app, &w);
+    Ok(Json(json!({"records": records_brief(&app, &w)})))
 }
 fn derived(app: &App, w: &str) -> Vec<String> { app.db.run(|c| { let mut s = c.prepare("SELECT work FROM grants WHERE origin=?")?; let r = s.query_map([w], |r| r.get(0))?.collect(); r }).unwrap_or_default() }
+fn after(app: &App, w: &str) { for d in derived(app, w) { settle(app, &d) } said(app, w, None) }
+/// Asks the chain once more for the records of a work that are not settled.
 async fn record_again(app: &App, w: &str) {
-    let Some((id, f)) = app.db.run(|c| c.query_row("SELECT entry,facts FROM records WHERE work=?", [w], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()).ok().flatten() else { return };
-    let mut f: Value = serde_json::from_str(&f).unwrap_or_default();
-    let keys: BTreeSet<String> = f["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_string)).collect();
-    let st = match async { let h = heads(app).await?; anchors(app, &h, &keys, &BTreeSet::from([id])).await }.await {
-        Ok((an, _)) => match an.iter().filter(|a| a["verdict"] == "counted").min_by_key(|a| a["blockTimestamp"].as_i64()) { Some(a) => { f["time"] = a["blockTimestamp"].clone(); f["tx"] = a["tx"].clone(); f["chain"] = a["chainId"].clone(); "ok" } None => "waiting" },
-        Err(_) => "unknown",
-    };
-    let was: Option<String> = app.db.run(|c| c.query_row("SELECT state FROM records WHERE work=?", [w], |r| r.get(0)).optional()).ok().flatten();
-    let _ = app.db.run(|c| c.execute("UPDATE records SET state=?, facts=?, checked_at=? WHERE work=?", params![st, f.to_string(), now(), w]));
-    if was.as_deref() != Some(st) { said(app, w, None) }
+    let v: Vec<(String, Value, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT entry,facts,state FROM records WHERE work=? AND state<>'ok'")?; let r = s.query_map([w], |r| Ok((r.get(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(), r.get(2)?)))?.collect(); r }).unwrap_or_default();
+    if v.is_empty() { return }
+    let keys: BTreeSet<String> = v.iter().flat_map(|x| x.1["keys"].as_array().cloned().unwrap_or_default()).filter_map(|k| k.as_str().map(str::to_string)).collect();
+    let ids: BTreeSet<String> = v.iter().map(|x| x.0.clone()).collect();
+    let got = async { let h = heads(app).await?; anchors(app, &h, &keys, &ids).await }.await;
+    let mut changed = false;
+    for (id, mut f, was) in v {
+        let (st, time) = match &got {
+            Ok((an, _)) => match an.iter().filter(|a| a["verdict"] == "counted" && a["hash"] == id.as_str()).min_by_key(|a| a["blockTimestamp"].as_i64()) { Some(a) => { f["tx"] = a["tx"].clone(); f["chain"] = a["chainId"].clone(); ("ok", a["blockTimestamp"].as_i64()) } None => ("waiting", None) },
+            Err(_) => ("unknown", None),
+        };
+        changed |= was != st;
+        let _ = app.db.run(|c| c.execute("UPDATE records SET state=?, facts=?, time=?, checked_at=? WHERE work=? AND entry=?", params![st, f.to_string(), time, now(), w, id]));
+    }
+    if changed { said(app, w, None) }
 }
-pub fn record_json(app: &App, w: &str) -> Value {
-    // A record counts only while its owner is still the verified author.
-    let root = works::author_of(app, w);
-    app.db.run(|c| c.query_row("SELECT root,entry,content,state,facts FROM records WHERE work=?", [w], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(); Ok((r.get::<_, String>(0)?, json!({"entry": r.get::<_, String>(1)?, "content": r.get::<_, String>(2)?, "state": r.get::<_, String>(3)?, "note": f["note"], "whole": f["whole"], "at": f["time"], "tx": f["tx"], "chain": f["chain"]}))) }).optional()).ok().flatten().filter(|(r, _)| root.as_deref() == Some(r)).map(|x| x.1).unwrap_or(Value::Null)
+/// Oldest first: by the moment on the chain, within one moment by the place in the ledger. What is
+/// not on the chain yet comes last. A record counts only while its owner is still the verified author.
+const ORDER: &str = "ORDER BY time IS NULL, time, seq, at, entry";
+fn rows(app: &App, w: &str) -> Vec<Value> {
+    let Some(root) = works::author_of(app, w) else { return vec![] };
+    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? {ORDER}"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"]})) })?.collect(); r }).unwrap_or_default()
+        .into_iter().enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
 }
-pub async fn drop_record(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api<Json<Value>> {
+/// How many there are, how many are borne out by the chain, and the latest of them.
+pub fn records_brief(app: &App, w: &str) -> Value {
+    let v = rows(app, w);
+    if v.is_empty() { return Value::Null }
+    let ok = v.iter().filter(|x| x["state"] == "ok").count();
+    json!({"count": v.len(), "ok": ok, "unknown": v.iter().any(|x| x["state"] == "unknown"), "last": v.iter().rev().find(|x| x["state"] == "ok").or(v.last())})
+}
+#[derive(Deserialize)]
+pub struct Leaf { page: Option<i64> }
+/// One page of them, the newest version first; and the fingerprints of all, for a reader to hold a
+/// file against in their own browser.
+pub async fn records(State(app): S, crate::web::Maybe(me): crate::web::Maybe, Path(w): Path<String>, axum::extract::Query(q): axum::extract::Query<Leaf>) -> Api<Json<Value>> {
+    let t = works::title(&app, &w).ok_or_else(|| err::missing("work"))?;
+    let mut v = rows(&app, &w);
+    let prints: Vec<Value> = v.iter().map(|x| json!([x["n"], x["content"], x["whole"], x["state"]])).collect();
+    v.reverse();
+    let (n, pages) = (v.len(), (v.len() as i64 + PAGE - 1) / PAGE);
+    let p = q.page.unwrap_or(1).clamp(1, pages.max(1));
+    let list: Vec<Value> = v.into_iter().skip(((p - 1) * PAGE) as usize).take(PAGE as usize).collect();
+    Ok(Json(json!({"title": t, "root": works::author_of(&app, &w), "mine": me.is_some_and(|m| works::is_author(&app, &m, &w)), "count": n, "most": VERSIONS, "page": p, "pages": pages, "records": list, "prints": prints})))
+}
+#[derive(Deserialize)]
+pub struct Named { label: String }
+pub async fn name_record(State(app): S, Me(a): Me, Path((w, id)): Path<(String, String)>, Json(q): Json<Named>) -> Api<Json<Value>> {
     if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
-    app.db.run(|c| c.execute("DELETE FROM records WHERE work=?", [&w]))?;
-    for d in derived(&app, &w) { settle(&app, &d) }
+    if app.db.run(|c| c.execute("UPDATE records SET label=? WHERE work=? AND entry=?", params![label(&q.label), w, id]))? == 0 { return Err(err::missing("record")) }
     said(&app, &w, None);
+    Ok(Json(json!({})))
+}
+pub async fn drop_record(State(app): S, Me(a): Me, Path((w, id)): Path<(String, String)>) -> Api<Json<Value>> {
+    if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
+    app.db.run(|c| c.execute("DELETE FROM records WHERE work=? AND entry=?", [&w, &id]))?;
+    after(&app, &w);
     Ok(Json(json!({})))
 }
 
@@ -402,15 +473,15 @@ pub async fn drop_record(State(app): S, Me(a): Me, Path(w): Path<String>) -> Api
 mod tests {
     use super::*;
     fn h(issuer: &str, grantee: &str) -> Hop { Hop { issuer: issuer.into(), grantee: grantee.into(), work: "w".into(), stand: "ok".into(), from: Some(100), to: Some(10_000_000), ..Default::default() } }
-    fn o() -> Origin { Origin::Author("a".into(), Some("w".into())) }
+    fn o() -> Origin { Origin::Author("a".into(), vec!["v".into(), "w".into()]) }
     #[test]
     fn states() {
         let v = vec![h("a", "b"), h("b", "c")];
         assert_eq!(state(&v, Some("c"), o(), 1000).0, "ok");
         assert_eq!(state(&v, Some("x"), o(), 1000).0, "not-author");
-        assert_eq!(state(&v, Some("c"), Origin::Author("z".into(), None), 1000).0, "other-issuer");
-        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), None), 1000).0, "no-record");
-        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), Some("y".into())), 1000).0, "other-work");
+        assert_eq!(state(&v, Some("c"), Origin::Author("z".into(), vec![]), 1000).0, "other-issuer");
+        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), vec![]), 1000).0, "no-record");
+        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), vec!["y".into()]), 1000).0, "other-work");
         assert_eq!(state(&v, Some("c"), o(), 50).0, "early");
         assert_eq!(state(&v, Some("c"), o(), 10_000_000 - 100).0, "soon");
         assert_eq!(state(&v, Some("c"), o(), 10_000_001).0, "upstream");

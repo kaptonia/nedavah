@@ -1,17 +1,19 @@
 //! Who stands behind an author or a project, and behind whom an account stands. Each person is one
 //! line however often they paid: whether they subscribe, for how many months they have paid, and
-//! how many times they gave once. Amounts are never part of it, and nobody is ordered by them.
+//! how many times they gave once, and how much each time. Nobody is ordered by amounts, and no sums are
+//! made of them.
 use crate::accounts::card;
 use crate::{company, identity, projects, works, App};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub struct Line { pub id: i64, pub root: String, pub project: Option<String>, pub name: String, pub words: String, pub who: Option<String>, pub payer: String, pub time: i64, pub quiet: bool, pub plan: Option<String>, pub active: bool, pub began: i64, pub settled: bool }
+pub struct Line { pub id: i64, pub root: String, pub project: Option<String>, pub name: String, pub words: String, pub who: Option<String>, pub payer: String, pub time: i64, pub quiet: bool, pub plan: Option<String>, pub active: bool, pub began: i64, pub settled: bool, /// What was paid, or what is paid each month.
+    pub value: String }
 /// The account is the one that was signed in, or the payer's own when it has one here.
 pub fn lines(app: &App, wh: &str, k: &str) -> Vec<Line> {
-    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT * FROM (SELECT s.id,s.root,s.project,s.name,s.words,coalesce(s.account,(SELECT address FROM accounts WHERE address=s.payer)) who,s.payer,s.time,s.seen<>'public',s.plan,coalesce(p.state='active',0),coalesce(p.began,0),s.state='settled' FROM supports s LEFT JOIN subs p ON p.id=s.plan WHERE s.state<>'hidden') WHERE {wh} ORDER BY id"))?;
-        let r = s.query_map(params![k], |r| Ok(Line { id: r.get(0)?, root: r.get(1)?, project: r.get(2)?, name: r.get(3)?, words: r.get(4)?, who: r.get(5)?, payer: r.get(6)?, time: r.get(7)?, quiet: r.get(8)?, plan: r.get(9)?, active: r.get(10)?, began: r.get(11)?, settled: r.get(12)? }))?.collect(); r }).unwrap_or_default()
+    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT * FROM (SELECT s.id,s.root,s.project,s.name,s.words,coalesce(s.account,(SELECT address FROM accounts WHERE address=s.payer)) who,s.payer,s.time,s.seen<>'public',s.plan,coalesce(p.state='active',0),coalesce(p.began,0),s.state='settled',coalesce(p.amount,s.value) FROM supports s LEFT JOIN subs p ON p.id=s.plan WHERE s.state<>'hidden') WHERE {wh} ORDER BY id"))?;
+        let r = s.query_map(params![k], |r| Ok(Line { id: r.get(0)?, root: r.get(1)?, project: r.get(2)?, name: r.get(3)?, words: r.get(4)?, who: r.get(5)?, payer: r.get(6)?, time: r.get(7)?, quiet: r.get(8)?, plan: r.get(9)?, active: r.get(10)?, began: r.get(11)?, settled: r.get(12)?, value: r.get(13)? }))?.collect(); r }).unwrap_or_default()
 }
 /// The months in which a subscription was in fact paid.
 fn charged(app: &App, plan: &str) -> Vec<i64> { app.db.run(|c| { let mut s = c.prepare("SELECT month FROM charges WHERE sub=? ORDER BY month")?; let r = s.query_map([plan], |r| r.get(0))?.collect(); r }).unwrap_or_default() }
@@ -32,7 +34,10 @@ fn people(app: &App, l: Vec<Line>, own: bool, me: Option<&str>) -> Vec<Value> {
         let z = l[l.len() - 1];
         if let Some(w) = &z.who { v["by"] = card(app, w) }
         v["name"] = json!(z.name);
-        v["words"] = json!(l.iter().rev().find(|x| !x.words.is_empty()).map(|x| &x.words));
+        // What stands beside a subscription is said first; then the latest of what came with a payment.
+        v["words"] = json!(l.iter().rev().find(|x| x.active && !x.words.is_empty()).or_else(|| l.iter().rev().find(|x| !x.words.is_empty())).map(|x| &x.words));
+        // Each of them, the latest at the head: how much, and what was said then.
+        v["each"] = json!(l.iter().rev().take(100).map(|x| json!({"at": if x.plan.is_some() { x.began } else { x.time }, "monthly": x.plan.is_some(), "value": x.value, "active": x.active, "words": x.words, "quiet": x.quiet, "id": (own || is_me(x)).then_some(x.id)})).collect::<Vec<_>>());
         v["mine"] = json!(l.iter().filter(|x| own || is_me(x)).map(|x| x.id).collect::<Vec<_>>());
         v
     }).collect();

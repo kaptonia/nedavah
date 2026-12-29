@@ -24,7 +24,7 @@ export class Zik {
     writeFileSync(join(this.dir, 'me.json'), JSON.stringify({ data: this.data, ledger: this.ledger, root: this.root })); await this.on('face-home', '--chain', String(CHAIN)); await this.send(); return this;
   }
   /* 队里的一笔一笔发完，再等到读得见 */
-  async send() { for (let i = 0; i < 30; i++) try { await this.on('anchor'); } catch (e) { if (/QUEUE_EMPTY|E_ON_CHAIN/.test(e.message)) break; if (i > 25) throw e; await sleep(400); } await settle(2); }
+  async send() { let bad = 0;  for (let i = 0; i < 160; i++) try { await this.on('anchor'); } catch (e) { if (/QUEUE_EMPTY|E_ON_CHAIN/.test(e.message)) break; if (++bad > 25) throw e; await sleep(400); } await settle(2); }
   async face(verb, ...a) { const r = await this.on(verb, ...a); await this.send(); return r; }
   name_(n) { return this.face('face-name', '--name', n); } account(p, h) { return this.face('face-account', '--platform', p, '--handle', h); }
   /* 站点给的那一行：zikaron-consent:<根>:<地址>:<角色>:<签名> */
@@ -33,8 +33,10 @@ export class Zik {
   async role(k, role) { const t = `zikaron.face/1\nroot:${this.root}\naddress:${k.address}\nrole:${role}`; return this.link(`zikaron-consent:${this.root}:${k.address}:${role}:${await K.signPersonal(k.priv, 'zikaron.face/1\n0x' + sha(t))}`); }
   async table() { return (await this.cli('face-table', '--root', this.root, '--endpoint', `${CHAIN}=${RPC}`)).table; }
   async release(match) { const f = (await this.table()).faces.find(f => f.state === 'bound' && match(f)); if (!f) throw new Error('没有这一项'); return this.face('face-release', '--subject', f.spans.at(-1).entry); }
+  /* 连着写几条，再一起上链 */
+  async versions(l) { const ids = []; for (const [file, note] of l) ids.push((await this.on('history', '--file', file, '--note', note)).entryId); await this.send(); return ids; }
   async record(file, note) { const r = await this.on('history', '--file', file, '--note', note); await this.send(); return r.entryId; }
-  async kit(entry, out) { await this.on('kit-export', '--entry', entry, '--out', out, '--originals', 'none'); return out; }
+  async kit(entry, out) { await this.on('kit-export', ...[entry].flat().flatMap(e => ['--entry', e]), '--out', out, '--originals', 'none'); return out; }
   async grant({ to, work, terms, from, until, scope, upstream }) { const a = ['--grantee', to, '--work', '0x' + work, '--terms', '0x' + sha(readFileSync(terms)), '--terms-file', terms]; if (from) a.push('--window-from', String(from), '--window-to', String(until)); if (scope) a.push('--scope', scope); if (upstream) a.push('--upstream', upstream); const r = await this.on('grant', ...a); await this.send(); return r.entryId; }
   async pack(grant, out) { return (await this.on('grant-package', '--grant', grant, '--out', out)).path; } hold(file) { return this.cli('held-import', '--data', this.data, '--passcode-file', this.pass, '--file', file); }
   async revoke(g) { await this.on('revoke', '--grant', g); await this.send(); }

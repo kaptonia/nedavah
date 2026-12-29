@@ -85,8 +85,9 @@ CREATE TABLE IF NOT EXISTS links(kind TEXT NOT NULL, work TEXT NOT NULL, other T
 -- An original that is not on this site: its address only.
 CREATE TABLE IF NOT EXISTS outside(work TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(work,url));
 CREATE INDEX IF NOT EXISTS links_other ON links(kind, other);
--- The Zikaron record an author ties to a work, and the authorization a derived work shows.
-CREATE TABLE IF NOT EXISTS records(work TEXT PRIMARY KEY, root TEXT NOT NULL, entry TEXT NOT NULL, content TEXT NOT NULL, package BLOB, state TEXT NOT NULL, facts TEXT NOT NULL, at INTEGER NOT NULL, checked_at INTEGER);
+-- The Zikaron records of a work's source file, one entry of the author's ledger to each version,
+-- and the authorization a derived work shows.
+CREATE TABLE IF NOT EXISTS records(work TEXT NOT NULL, root TEXT NOT NULL, entry TEXT NOT NULL, seq INTEGER NOT NULL, content TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, facts TEXT NOT NULL, time INTEGER, at INTEGER NOT NULL, checked_at INTEGER, PRIMARY KEY(work,entry));
 CREATE TABLE IF NOT EXISTS grants(work TEXT PRIMARY KEY, badge TEXT NOT NULL, package BLOB, origin TEXT, facts TEXT NOT NULL, state TEXT NOT NULL, by_account TEXT NOT NULL, at INTEGER NOT NULL, checked_at INTEGER, read_at INTEGER, failed_at INTEGER);
 CREATE TABLE IF NOT EXISTS grant_watch(entry TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(entry,work));
 
@@ -96,10 +97,11 @@ CREATE TABLE IF NOT EXISTS supports(
   project TEXT, plan TEXT, seen TEXT NOT NULL DEFAULT 'public', state TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(chain,tx,log_index));
 CREATE INDEX IF NOT EXISTS supports_root ON supports(root, id);
 -- Monthly support: the plan on the chain, and what this site knows beside it. Months count from
--- year 0; `missed` is the month the author came and the wallet was short.
+-- year 0; `missed` is the month the author came and the wallet was short, `said_month` the one in
+-- which the reader last wrote the words beside it.
 CREATE TABLE IF NOT EXISTS subs(
   id TEXT PRIMARY KEY, chain INTEGER NOT NULL, root TEXT NOT NULL, payer TEXT NOT NULL, to_address TEXT NOT NULL, amount TEXT NOT NULL, account TEXT NOT NULL, work TEXT, project TEXT, company TEXT, name TEXT NOT NULL, words TEXT NOT NULL, seen TEXT NOT NULL DEFAULT 'public',
-  state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, months INTEGER NOT NULL, end_month INTEGER NOT NULL DEFAULT 0, last_month INTEGER NOT NULL DEFAULT 0, paid_at INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL DEFAULT '');
+  state TEXT NOT NULL, reason TEXT, began INTEGER NOT NULL, months INTEGER NOT NULL, end_month INTEGER NOT NULL DEFAULT 0, last_month INTEGER NOT NULL DEFAULT 0, paid_at INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0, tx TEXT NOT NULL DEFAULT '', said_month INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS subs_root ON subs(root, state);
 CREATE INDEX IF NOT EXISTS subs_company ON subs(company, state);
 -- How far each contract has been read, and the reminders an author has had.

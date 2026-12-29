@@ -223,7 +223,7 @@ pub async fn settle(app: Arc<App>) {
     }
 }
 
-// ---------- who supports whom, by name; amounts are not shown
+// ---------- who supports whom, by name
 
 /// The names beside one work. A name given to the author alone is there for the author and for
 /// whoever gave it. The lines this reader may take down are marked.
@@ -233,7 +233,7 @@ pub fn of_work(app: &App, w: &str, root: &str, me: Option<&str>) -> Vec<Value> {
     let mut v: Vec<Value> = crate::backers::lines(app, "root=?1 AND project IS NULL", root).into_iter().filter(|x| ids.contains(&x.id)).filter_map(|x| {
         let mine = own || me.is_some_and(|m| x.who.as_deref() == Some(m) || x.payer == m);
         if x.quiet && !mine { return None }
-        let mut v = json!({"id": x.id, "name": x.name, "words": x.words, "at": x.time, "settled": x.settled, "quiet": x.quiet, "monthly": x.active, "mine": mine});
+        let mut v = json!({"id": x.id, "name": x.name, "words": x.words, "at": x.time, "settled": x.settled, "quiet": x.quiet, "value": x.value, "plan": x.plan.is_some(), "monthly": x.active, "mine": mine});
         if let Some(a) = &x.who { v["by"] = card(app, a) }
         Some(v)
     }).collect();

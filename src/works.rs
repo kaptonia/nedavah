@@ -183,10 +183,10 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
     v["likes"] = json!(likes);
     v["saves"] = json!(saves);
     v["note"] = crate::notes::of(&app, &id, &b.root, own);
-    v["record"] = crate::grants::record_json(&app, &id);
+    v["records"] = crate::grants::records_brief(&app, &id);
     v["grant"] = crate::grants::grant_json(&app, &id);
     let linked = |sql: &str| -> Vec<(String, String, bool, i64)> { app.db.run(|c| { let mut s = c.prepare(sql)?; let r = s.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect(); r }).unwrap_or_default() };
-    let view = |l: Vec<(String, String, bool, i64)>| -> Vec<Value> { l.into_iter().filter_map(|(o, by, au, at)| { let mut w = brief(&app, &load(&app, &o).filter(|r| here(&app, r))?); w["record"] = crate::grants::record_json(&app, &o); Some(json!({"work": w, "by": card(&app, &by), "byAuthor": au, "at": at})) }).collect() };
+    let view = |l: Vec<(String, String, bool, i64)>| -> Vec<Value> { l.into_iter().filter_map(|(o, by, au, at)| { let w = brief(&app, &load(&app, &o).filter(|r| here(&app, r))?); Some(json!({"work": w, "by": card(&app, &by), "byAuthor": au, "at": at})) }).collect() };
     v["from"] = json!(view(linked("SELECT other,by_account,by_author,at FROM links WHERE kind='from' AND work=? ORDER BY at")));
     v["outside"] = json!(app.db.run(|c| { let mut s = c.prepare("SELECT url FROM outside WHERE work=? ORDER BY at")?; let r: rusqlite::Result<Vec<String>> = s.query_map([&id], |r| r.get(0))?.collect(); r })?);
     v["same"] = json!(view(linked("SELECT other,by_account,by_author,at FROM links WHERE kind='same' AND work=?1 UNION SELECT work,by_account,by_author,at FROM links WHERE kind='same' AND other=?1")));

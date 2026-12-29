@@ -46,7 +46,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/backers.rs`, `web/js/backers.js` | who stands behind a creator or a project, and behind whom an account stands |
 | `src/badges.rs`, `web/js/badges.js` | badges creators design and give to people who supported them |
 | `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the creator's |
-| `src/grants.rs` | chains of authorization for derivative works |
+| `src/grants.rs`, `web/js/records.js` | Zikaron records of a work's source file, one to each version, and chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
 | `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
