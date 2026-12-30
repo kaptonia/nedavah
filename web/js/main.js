@@ -1,5 +1,5 @@
 /* 换页：地址一变，画对应的一页。每页交回一个收拾的函数。 */
-import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store } from './util.js';
+import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen } from './util.js';
 import { me, conf, load, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
 import { MARK } from './mark.js';
@@ -20,22 +20,29 @@ const tab = () => { const p = location.pathname; return p === '/' || p === '/tun
 const brand = () => { const a = el('a', { class: 'brand', href: '/', 'aria-label': 'nedavah' }); a.innerHTML = MARK; return a; };
 /* 换语言：键上写的是换过去的那一种 */
 const tongue = () => { const [to, text, name] = LANG === 'zh' ? ['en', 'EN', 'English'] : ['zh', '中文', '中文']; return el('button', { type: 'button', class: 'tongue', lang: to, 'aria-label': name, title: name, onclick: () => { store.set('lang', to); location.reload(); } }, text); };
+let drawn = '';
 function chrome() {
-  const t = tab(), root = location.pathname === '/', n = (k, href, ic, text, c) => el('a', { href, class: t === k ? 'on' : '', 'aria-current': t === k ? 'page' : null }, el('span', { class: 'ico' }, icon(ic, 22), c > 0 && el('em', {}, c > 99 ? '99+' : c)), el('span', {}, text));
+  const t = tab(), root = location.pathname === '/', sign = JSON.stringify([t, root, counts, me.v && [me.v.address, me.v.root, me.v.name, me.v.handle, me.v.avatar, me.v.verified?.length, isAdmin()]]); if (sign === drawn) return; drawn = sign; const n = (k, href, ic, text, c) => el('a', { href, class: t === k ? 'on' : '', 'aria-current': t === k ? 'page' : null }, el('span', { class: 'ico' }, icon(ic, 22), c > 0 && el('em', {}, c > 99 ? '99+' : c)), el('span', {}, text));
   put(head, el('div', { class: 'wrap' }, brand(), !root && el('form', { class: 'seek', role: 'search', onsubmit: e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) { e.target.q.blur(); import('./home.js').then(m => m.open(v)); } } }, icon('search', 18), el('input', { name: 'q', type: 'text', placeholder: S.home.short, 'aria-label': S.home.short, autocomplete: 'off', enterkeyhint: 'go' })), el('span', { class: 'grow' }), me.v?.verified?.length ? btn([icon('plus', 17), S.post.go], () => import('./home.js').then(m => m.post()), 'sm lead' + (root ? ' here' : '')) : el('a', { class: 'btn sm lead' + (root ? ' here' : ''), href: '/become' }, S.nav.become),
     el('nav', { class: 'nav' }, n('chat', '/messages', 'chat', S.nav.chat, counts.chat), n('bell', '/notices', 'bell', S.nav.bell, counts.notices)), tongue(), me.v ? el('button', { type: 'button', class: 'mine', 'aria-label': S.nav.me, onclick: e => menu(e.currentTarget, [{ text: S.nav.me, icon: 'me', go: () => go('/me') }, me.v.root && { text: S.nav.author, icon: 'seal', go: () => go('/a/' + me.v.root) }, me.v.root && { text: S.nav.sell, icon: 'shop', go: () => go('/sell') }, isAdmin() && { text: S.nav.house, icon: 'flag', go: () => go('/house') }, '-', { text: S.nav.out, icon: 'back', go: async () => { await signOut(); go('/'); } }]) }, avatar(me.v, 34)) : btn(S.in.go, () => openLogin(), 'primary sm login')));
   put(bar, n('home', '/', 'home', S.nav.home), n('chat', '/messages', 'chat', S.nav.chat, counts.chat), n('bell', '/notices', 'bell', S.nav.bell, counts.notices), n('me', '/me', 'me', S.nav.me));
   put(foot, el('div', { class: 'wrap' }, el('span', {}, conf.sample ? S.sample : 'nedavah'), el('span', { class: 'grow' }), conf.sample && el('a', { href: '/stage' }, S.stage.title), el('a', { href: '/about' }, S.about.title), el('a', { href: '/about#rules' }, S.about.rules)));
 }
 addEventListener('scroll', () => head.classList.toggle('scrolled', scrollY > 4), { passive: true });
-let undo = null, turn = 0; const spots = new Map(); history.scrollRestoration = 'manual'; if (!history.state?.k) history.replaceState({ ...history.state, k: Math.random() }, '');
+let undo = null, turn = 0, was = null; const spots = new Map(); history.scrollRestoration = 'manual'; if (!history.state?.k) history.replaceState({ ...history.state, k: Math.random() }, '');
 export const go = (u, { replace } = {}) => { if (u !== location.pathname + location.search + location.hash) { spots.set(history.state?.k, scrollY); history[replace ? 'replaceState' : 'pushState']({ k: Math.random() }, '', u); } show(); };
+/* 整个页面随地址变的几处：高亮的那一栏、会话页的版式 */
+const settle = () => { const p = location.pathname; document.body.dataset.page = tab() || 'x'; document.body.classList.toggle('chatting', p.startsWith('/messages')); document.body.classList.toggle('inroom', /^\/messages\/./.test(p)); chrome(); };
+/* 换页：旧的留在原处，新的在后面画好再换上；到时候还没好，就先换上它的占位 */
 export async function show(back) {
-  const t = ++turn, path = location.pathname.replace(/\/+$/, '') || '/', r = routes.map(([re, m]) => [re.exec(path), m]).find(x => x[0]); live.page(); closeAll(); $('.pop')?.remove(); undo?.(); undo = null; chrome(); document.body.dataset.page = tab() || 'x';
-  if (!r) { put(host, el('div', { class: 'wrap col' }, empty(S.none, el('a', { class: 'btn', href: '/' }, S.nav.home)))); return; }
-  const m = await r[1](); if (t !== turn) return; const box = el('div', { class: 'page' }); put(host, box); if (!back) scrollTo(0, 0);
-  try { undo = await m.default(box, ...r[0].slice(1).map(x => x && decodeURIComponent(x))) || null; } catch (e) { console.error(e); if (t === turn) put(box, el('div', { class: 'wrap col' }, empty(S.err.E_SERVER, btn(S.retry, () => show())))); }
-  if (t !== turn) { undo?.(); return; } if (back && spots.has(history.state?.k)) scrollTo(0, spots.get(history.state?.k));
+  const t = ++turn, path = location.pathname.replace(/\/+$/, '') || '/', r = routes.map(([re, m]) => [re.exec(path), m]).find(x => x[0]), args = r?.[0].slice(1).map(x => x && decodeURIComponent(x)); live.page(); closeAll(); $('.pop')?.remove();
+  if (r && was === r[1] && undo?.move) { settle(); return undo.move(...args); }
+  undo?.(); undo = null; was = r?.[1] || null; const old = host.childElementCount > 0, box = el('div', { class: 'page soon' }), place = () => scrollTo(0, back && spots.has(history.state?.k) ? spots.get(history.state.k) : 0);
+  const change = async () => { if (t !== turn) return box.remove(); const kids = [...host.children].filter(c => c !== box), prev = kids.find(c => !c.classList.contains('gone')); for (const c of kids) if (c !== prev) c.remove(); swap(prev, box, () => { settle(); place(); }); if (!box.contains(document.activeElement)) box.querySelector('[autofocus]')?.focus({ preventScroll: true }); };
+  if (!r) { host.append(box); put(box, el('div', { class: 'wrap col' }, empty(S.none, el('a', { class: 'btn', href: '/' }, S.nav.home)))); title(''); return change(); }
+  let m; try { m = await r[1](); } catch { return location.reload(); } if (t !== turn) return; host.append(box);
+  const done = (async () => { try { return await m.default(box, ...args) || null; } catch (e) { console.error(e); if (t === turn) put(box, el('div', { class: 'wrap col' }, empty(S.err.E_SERVER, btn(S.retry, () => show())))); return null; } })().then(u => { if (t === turn) undo = u; else u?.(); });
+  await Promise.race([done, wait(old ? 450 : 250)]); if (t === turn) await seen(box); await change(); await done; if (t === turn && back) place();
 }
 addEventListener('popstate', () => show(true));
 document.addEventListener('click', e => { const a = e.target.closest?.('a[href]'); if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute('download')) return; const h = a.getAttribute('href'); if (!h.startsWith('/') || h.startsWith('//') || h.startsWith('/api/')) return; e.preventDefault(); go(h); });

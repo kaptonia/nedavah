@@ -1,4 +1,4 @@
-import { el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu, store, nowS, ApiError } from './util.js';
+import { renew, el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu, store, nowS, ApiError } from './util.js';
 import { me, openLogin, onMe } from './session.js';
 import { live } from './live.js';
 import { go, title } from './main.js';
@@ -37,7 +37,10 @@ let box, bar, query = '', off = [];
 export function find(q) { query = q; const i = document.querySelector('.ask textarea'); if (i) { i.value = q; draw(); } }
 const asked = () => { const v = new URLSearchParams(location.search).get('v'); return ['picks', 'subs', 'projects'].includes(v) ? v : first(); };
 async function draw() {
-  if (!box?.isConnected) return; const b = box; off.forEach(f => f()); off = []; const v = query ? null : asked(); tabs(v); if (!b.childNodes.length || b.dataset.v !== String(v)) put(b, bones(4)); b.dataset.v = String(v);
+  if (!box?.isConnected) return; off.forEach(f => f()); off = []; const v = query ? null : asked(); tabs(v); if (box.childNodes.length && box.dataset.v !== String(v)) return renew(box, n => { box = n; n.dataset.v = String(v); return fill(n, v); }); if (!box.childNodes.length) put(box, bones(4)); box.dataset.v = String(v); return fill(box, v);
+}
+async function fill(b, v) {
+  if (!b.childNodes.length) put(b, bones(4));
   try { if (query) { const d = await directory(), r = rank.search(query, d); if (b.isConnected && query) put(b, el('div', { class: 'bar' }, el('h2', {}, S.home.found(query)), btn(S.home.clear, () => { query = ''; document.querySelector('.ask textarea').value = ''; draw(); }, 'ghost sm')), r.authors.length ? el('div', { class: 'list' }, r.authors.map(authorRow)) : null, r.works.length ? el('div', { class: 'list' }, r.works.map(w => row(w))) : null, !r.works.length && !r.authors.length && empty(S.home.nothing)); } else await { picks, subs, projects }[v](b); }
   catch (e) { if (b.isConnected) put(b, empty(why(e), btn(S.retry, draw))); if (!(e instanceof ApiError)) console.error(e); }
 }

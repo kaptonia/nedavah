@@ -7,7 +7,7 @@ const kept = new Map(), shown = new Set(), read = (root, ref) => { const k = roo
 /* 店里有变化：还在页面上的卡重读一遍 */
 export const refresh = root => { for (const c of [...shown]) if (!c.box.isConnected) shown.delete(c); else if (c.root === root) c.load(true); };
 export function offerCard(v, mine) {
-  const box = el('button', { type: 'button', class: 'offer' }), c = { box, root: v.root }; let now = kept.get(v.root + v.ref)?.v;
+  const box = el('button', { type: 'button', class: 'ocard' }), c = { box, root: v.root }; let now = kept.get(v.root + v.ref)?.v;
   const paint = () => { const st = now?.state || 'waiting'; put(box, el('small', {}, S.offer.title), el('b', {}, v.title), el('strong', {}, now?.price || v.price, el('small', {}, ' USDC')), el('span', { class: 'ost ' + st }, S.offer.st[mine && st === 'waiting' ? 'mine' : st], icon('go', 15))); };
   c.load = async fresh => { if (fresh) kept.delete(v.root + v.ref); try { now = await read(v.root, v.ref); paint(); } catch { /* 读不到就留着上一次的样子 */ } };
   box.addEventListener('click', () => open(v, mine)); paint(); shown.add(c); c.load(); return box;

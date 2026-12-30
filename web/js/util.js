@@ -2,8 +2,10 @@
 import { S, LANG } from './words.js';
 export const $ = (q, at = document) => at.querySelector(q);
 const flat = k => k.flat(9).filter(x => x !== null && x !== undefined && x !== false && x !== '');
+/* 见过的图重画时当场就有，不再晚一拍闪一下 */
+const had = new Set(); document.addEventListener?.('load', e => { if (e.target.tagName === 'IMG') had.add(e.target.getAttribute('src')); }, true);
 export function el(tag, a = {}, ...kids) {
-  const e = document.createElement(tag);
+  const e = document.createElement(tag); if (tag === 'img') { e.decoding = 'sync'; if (had.has(a?.src)) a = { ...a, loading: null }; }
   for (const [k, v] of Object.entries(a || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'value') e.value = v; else if (k === 'style') e.style.cssText = v; else e.setAttribute(k, v === true ? '' : v);
@@ -12,7 +14,22 @@ export function el(tag, a = {}, ...kids) {
 }
 export const add = (host, ...kids) => { host.append(...flat(kids)); return host; };
 export const put = (host, ...kids) => { host.replaceChildren(...flat(kids)); return host; };
+/* ---------- 换画面：前后一样的地方不动，变了的地方淡过去 */
+export const wait = ms => new Promise(r => setTimeout(r, ms)), calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') || { matches: false };
+/* 新的当场就位、当场按得到；旧的浮在上面淡掉，按不到。place：换好之后滚到哪里 */
+export function swap(old, next, place) {
+  if (!old || calm.matches || document.hidden || !old.childNodes.length) { old?.remove(); next.classList.remove('soon'); place?.(); return; }
+  const b = old.getBoundingClientRect(), pad = getComputedStyle(old).padding, stuck = [...old.querySelectorAll('.side,.gside,.subcard,.cside,.cmain')].map(e => [e, e.getBoundingClientRect().top]);
+  old.inert = true; old.classList.add('gone'); Object.assign(old.style, { position: 'fixed', top: b.top + 'px', left: b.left + 'px', width: b.width + 'px', height: b.height + 'px', padding: pad }); next.after(old); next.classList.remove('soon'); place?.();
+  /* 跟着滚动停住的几块，浮起来之后仍在原处 */ for (const [e, y] of stuck) { const d = y - e.getBoundingClientRect().top; if (Math.abs(d) > 1) e.style.transform = `translateY(${d}px)`; }
+  setTimeout(() => old.remove(), 200);
+}
+/* 头一屏的图也等一等，至多这么久 */
+export const seen = (box, ms = 200) => Promise.race([wait(ms), Promise.all([...box.querySelectorAll('img')].slice(0, 16).filter(i => !i.complete && i.getBoundingClientRect().top < innerHeight).map(i => new Promise(r => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); })))]);
+/* 同一处换一份内容：新的在后面备好了再换，备得慢就先换上占位 */
+export async function renew(old, fill, ms = 450) { const n = old.cloneNode(false); n.classList.add('soon'); old.after(n); const p = fill(n); await Promise.race([p, wait(ms)]); await seen(n, 150); if (n.isConnected) swap(old, n); return p; }
 const P = {
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
   check: 'M5 12.500l4.500 4.500L19 7.500', x: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', go: 'M9 5l7 7-7 7', down: 'M6 9l6 6 6-6', out: 'M8 16L17 7M9 7h8v8', plus: 'M12 5v14M5 12h14', more: 'M5 12h.01M12 12h.01M19 12h.01', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   home: 'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', chat: 'M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v7a2.500 2.500 0 0 1-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 0 1 4 13.500z', bell: 'M6 16V11a6 6 0 1 1 12 0v5l1.500 2h-15zM10 20.500h4', me: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20c1-3.800 4-5.500 7.500-5.500s6.500 1.700 7.500 5.500',
   company: 'M5 20V5.500A1.500 1.500 0 0 1 6.500 4h6A1.500 1.500 0 0 1 14 5.500V20M14 10h3.500A1.500 1.500 0 0 1 19 11.500V20M3.500 20h17M8.500 8h2M8.500 12h2M8.500 16h2',
