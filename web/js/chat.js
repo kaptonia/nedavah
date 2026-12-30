@@ -25,7 +25,7 @@ export default async function (page, start) {
     const on = t.id === id, fresh = t.unread > 0 && t.me.state === 'active', typing = [...(T.typing.get(t.id)?.keys() || [])].length > 0, draft = !on && store.get('draft.' + t.id, null)?.text?.trim();
     const a = el('a', { role: 'listitem', href: '/messages/' + t.id, 'data-id': t.id, class: (on ? 'on ' : '') + (fresh ? 'new' : ''), 'aria-current': on ? 'true' : null }, face(t, 48), el('div', {},
       el('p', {}, el('b', {}, el('bdi', {}, label(t))), mark(t), t.kind === 'dm' && wears(t.other?.by), t.kind === 'room' && el('span', { class: 'tag' }, S.chat.open), el('time', {}, t.last ? ago(t.last.at || t.lastAt) : '')),
-      el('p', {}, el('span', { class: 'pv' }, typing ? el('i', {}, S.chat.typing) : draft ? [el('i', {}, S.chat.draft), ' ', draft] : [sayer(t), M.preview(t.lastRead)]), t.me.muted && icon('mute', 14), t.me.pinned && icon('pin', 14), fresh && el('em', { class: t.me.muted ? 'quiet' : '' }, t.unread > 99 ? '99+' : t.unread))));
+      el('p', {}, el('span', { class: 'pv' }, typing ? el('i', {}, S.chat.typing) : draft ? [el('i', {}, S.chat.draft), ' ', draft] : (x => x ? [sayer(t), x] : S.chat.noneYet)(M.preview(t.lastRead))), t.me.muted && icon('mute', 14), t.me.pinned && icon('pin', 14), fresh && el('em', { class: t.me.muted ? 'quiet' : '' }, t.unread > 99 ? '99+' : t.unread))));
     a.addEventListener('contextmenu', e => { e.preventDefault(); menu(a.querySelector('time'), [...(t.me.state === 'active' ? keeping(t) : []), fresh && { text: S.chat.seen, icon: 'check', go: () => M.seen(t.id) }, '-', leaving(t)]); }); return a;
   };
   function list() {
