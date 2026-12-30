@@ -1,5 +1,5 @@
 /* 小店在作者页上的那一面。商品从链上读来；登记的是哪家行会，写在店里。 */
-import { el, put, api, icon, btn, S, LANG, why, empty, bones, short, copyKey } from './util.js';
+import { el, put, api, icon, btn, S, LANG, why, empty, bones, short, copyKey, sheet } from './util.js';
 import { me, needHandle } from './session.js';
 import { live } from './live.js';
 export const pic = sha => sha ? `/api/shop/images/${sha}.jpg` : null;
@@ -16,4 +16,6 @@ export async function front(host, a) {
   };
   put(host, bones(2)); await draw();
 }
+/* 上架或报价之前先选类型：三类各走各的表 */
+export const pickKind = (title, done) => { const s = sheet({ title, body: el('div', { class: 'opts' }, [['goods', 'shop'], ['digital', 'file'], ['commission', 'edit']].map(([k, ic]) => el('button', { type: 'button', class: 'opt kindopt', 'data-kind': k, onclick: () => { s.close(); done(k); } }, icon(ic, 22), el('span', { class: 'v' }, el('b', {}, S.shop.kinds[k]), el('small', {}, S.sell.what[k])), icon('go', 17)))), foot: [btn(S.cancel, () => s.close()), null] }); };
 export const ask = (root, address, card) => needHandle(() => import('./talks.js').then(m => m.writeShop(root, address, card)));
