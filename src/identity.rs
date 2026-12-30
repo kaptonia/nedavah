@@ -37,6 +37,9 @@ pub struct Author {
     /// Addresses it named as holding a seat in a company or managing one, with the role.
     #[serde(default)]
     pub seats: Vec<(String, String)>,
+    /// Every address it names as its own now, with the role: each has signed that it may.
+    #[serde(default)]
+    pub linked: Vec<(String, String)>,
     /// The identity moved to this one, and both say so.
     pub moved: Option<String>,
     /// Keys that have signed for it, first to last.
@@ -178,6 +181,7 @@ pub fn author(root: &str, t: &Value) -> Author {
     a.since = t["homes"].as_array().into_iter().flatten().filter_map(|h| h["blockTimestamp"].as_i64()).min();
     let mut pay = None;
     for f in t["faces"].as_array().into_iter().flatten().filter(|f| f["state"] == "bound") {
+        if let (Some("key"), Some(r), Some(x)) = (f["kind"].as_str(), f["role"].as_str(), f["address"].as_str()) { a.linked.push((r.to_string(), x.to_string())) }
         let Some(at) = since(f) else { continue };
         match (f["kind"].as_str(), f["role"].as_str()) {
             (Some("account"), _) => {
@@ -194,6 +198,18 @@ pub fn author(root: &str, t: &Value) -> Author {
     let all = || t["faces"].as_array().into_iter().flatten().filter(|f| f["role"] == ROLE_PAY).filter_map(|f| f["address"].as_str());
     a.payout = pay.map(|(at, address)| { let changed = all().any(|x| x != address); Payout { address, since: at.0, changed } });
     a
+}
+
+/// Whose ledgers are this identity's: its own keys, and the addresses it names, each with the keys
+/// that came after it as far as they have been read. (key, the address and role it stands under).
+pub fn ledgers(app: &App, root: &str) -> BTreeMap<String, Option<(String, String)>> {
+    let Some((a, _, _)) = kept(app, root) else { return BTreeMap::from([(root.to_string(), None)]) };
+    let mut m = BTreeMap::new();
+    for (role, x) in &a.linked {
+        for k in kept(app, x).map(|l| l.0.keys).unwrap_or_default().into_iter().chain([x.clone()]) { m.entry(k).or_insert_with(|| Some((role.clone(), x.clone()))); }
+    }
+    for k in a.keys.iter().cloned().chain([root.to_string()]) { m.insert(k, None); }
+    m
 }
 
 /// The identity as last read, without asking the chain.

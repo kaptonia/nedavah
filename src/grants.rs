@@ -188,16 +188,16 @@ async fn check(app: &App, b: &Bundle) -> Result<Vec<Hop>> {
 // ---------- what the page says
 
 /// The state of an authorization at this moment, and the hop it is about.
-fn state(hops: &[Hop], me: Option<&str>, origin: Origin, t: i64) -> (&'static str, Option<usize>) {
+fn state(hops: &[Hop], me: &[String], origin: Origin, t: i64) -> (&'static str, Option<usize>) {
     let last = hops.len().saturating_sub(1);
     let Some(l) = hops.last() else { return ("none", None) };
-    if me != Some(l.grantee.as_str()) { return ("not-author", Some(last)) }
+    if !me.contains(&l.grantee) { return ("not-author", Some(last)) }
     if let Some(i) = hops.iter().position(|h| h.stand == "broken") { return ("broken", Some(i)) }
     match origin {
         Origin::None => return ("no-origin", None),
         Origin::NoAuthor => return ("origin-unverified", None),
-        Origin::Author(root, rec) => {
-            if hops[0].issuer != root { return ("other-issuer", Some(0)) }
+        Origin::Author(own, rec) => {
+            if !own.contains(&hops[0].issuer) { return ("other-issuer", Some(0)) }
             if rec.is_empty() { return ("no-record", None) }
             // Any version of the original will do, and every hop is about the same one.
             if !rec.contains(&hops[0].work) || hops.iter().any(|h| h.work != hops[0].work) { return ("other-work", None) }
@@ -213,10 +213,12 @@ fn state(hops: &[Hop], me: Option<&str>, origin: Origin, t: i64) -> (&'static st
     if let Some((i, _)) = hops.iter().enumerate().filter_map(|(i, h)| h.to.map(|x| (i, x))).min_by_key(|x| x.1).filter(|x| x.1 - t < WEEK) { return ("soon", Some(i)) }
     ("ok", None)
 }
-enum Origin { None, NoAuthor, Author(String, Vec<String>) }
+/// The original's author, by every address that is theirs, and the fingerprints of its records.
+enum Origin { None, NoAuthor, Author(Vec<String>, Vec<String>) }
+fn own(app: &App, root: &str) -> Vec<String> { identity::ledgers(app, root).into_keys().collect() }
 fn origin_of(app: &App, w: Option<&str>) -> Origin {
     let Some(w) = w.filter(|w| works::title(app, w).is_some()) else { return Origin::None };
-    match works::author_of(app, w) { None => Origin::NoAuthor, Some(r) => { let c = app.db.run(|c| { let mut s = c.prepare("SELECT content FROM records WHERE work=? AND root=?")?; let v = s.query_map([w, &r], |x| x.get::<_, String>(0))?.collect(); v }).unwrap_or_default(); Origin::Author(r, c) } }
+    match works::author_of(app, w) { None => Origin::NoAuthor, Some(r) => Origin::Author(own(app, &r), rows(app, w).iter().filter_map(|x| x["content"].as_str().map(str::to_string)).collect()) }
 }
 
 struct Kept { badge: String, pile: Vec<u8>, origin: Option<String>, hops: Vec<Hop>, terms: Value, at: i64, checked: Option<i64>, by: String, state: String, failed: Option<i64> }
@@ -224,12 +226,14 @@ fn kept(app: &App, w: &str) -> Option<Kept> {
     app.db.run(|c| c.query_row("SELECT badge,package,origin,facts,at,checked_at,by_account,state,failed_at FROM grants WHERE work=?", [w], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, Option<i64>>(8)?))).optional()).ok().flatten()
         .map(|(badge, pile, origin, f, at, checked, by, state, failed)| { let f: Value = serde_json::from_str(&f).unwrap_or_default(); Kept { badge, pile: pile.unwrap_or_default(), origin, hops: serde_json::from_value(f["hops"].clone()).unwrap_or_default(), terms: f["terms"].clone(), at, checked, by, state, failed } })
 }
-fn now_state(app: &App, w: &str, k: &Kept) -> (&'static str, Option<usize>) { state(&k.hops, works::author_of(app, w).as_deref(), origin_of(app, k.origin.as_deref()), now()) }
+fn now_state(app: &App, w: &str, k: &Kept) -> (&'static str, Option<usize>) { state(&k.hops, &works::author_of(app, w).map(|r| own(app, &r)).unwrap_or_default(), origin_of(app, k.origin.as_deref()), now()) }
 
 pub fn grant_json(app: &App, w: &str) -> Value {
     let Some(k) = kept(app, w) else { return Value::Null };
     let (st, at) = now_state(app, w, &k);
-    let name = |r: &str| identity::kept(app, r).and_then(|x| x.0.name);
+    // An address of either side's goes by that side's name.
+    let sides: Vec<(BTreeMap<String, Option<(String, String)>>, String)> = [Some(w), k.origin.as_deref()].into_iter().flatten().filter_map(|w| works::author_of(app, w)).filter_map(|r| Some((identity::ledgers(app, &r), identity::kept(app, &r)?.0.name?))).collect();
+    let name = |r: &str| identity::kept(app, r).and_then(|x| x.0.name).or_else(|| sides.iter().find(|s| s.0.contains_key(r)).map(|s| s.1.clone()));
     let until = k.hops.iter().filter_map(|h| h.to).min();
     // The next moment the clock alone changes the answer.
     let next = k.hops.iter().flat_map(|h| [h.from, h.to.map(|t| t + 1), h.to.map(|t| t - WEEK + 1)]).flatten().filter(|t| *t > now()).min();
@@ -359,12 +363,19 @@ fn found(files: Vec<Vec<u8>>) -> Api<Vec<Rec>> {
     v.sort_by_key(|x| x.seq);
     Ok(v)
 }
-/// Those of them that the identity signed itself, by a key it has or had.
-fn own_only(app: &App, root: &str, v: Vec<Rec>) -> Api<(Vec<Rec>, Vec<String>)> {
-    let keys = identity::kept(app, root).map(|x| x.0.keys).unwrap_or_default();
-    let v: Vec<Rec> = v.into_iter().filter(|x| keys.contains(&x.by)).collect();
+/// Those of them that stand in the identity's own ledger or in one of an address it names: a
+/// person may keep a ledger apart for one kind of work.
+async fn own_only(app: &Arc<App>, root: &str, v: Vec<Rec>) -> Api<(Vec<Rec>, Vec<String>)> {
+    let known = |v: &[Rec]| { let l = identity::ledgers(app, root); v.iter().any(|x| l.contains_key(&x.by)) };
+    if !known(&v) {
+        // An address named a moment ago, or a ledger whose key has changed since.
+        let a = identity::at_most(app, root, 5).await.map_err(|e| err::unread(e.to_string()))?;
+        if !known(&v) { for x in a.linked.iter().map(|l| &l.1).collect::<BTreeSet<_>>().into_iter().take(12) { let _ = identity::at_most(app, x, 3600).await; if known(&v) { break } } }
+    }
+    let l = identity::ledgers(app, root);
+    let v: Vec<Rec> = v.into_iter().filter(|x| l.contains_key(&x.by)).collect();
     if v.is_empty() { return Err(err::coded(422, "E_OTHER_ROOT")) }
-    Ok((v, keys))
+    Ok((v, l.into_keys().collect()))
 }
 #[derive(Deserialize)]
 pub struct Look { files: Vec<String> }
@@ -372,8 +383,9 @@ pub struct Look { files: Vec<String> }
 pub async fn look(State(app): S, Me(a): Me, Json(r): Json<Look>) -> Api<Json<Value>> {
     limit(&app, &a, "grant", 12)?;
     let root = identity::root_of(&app, &a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR"))?;
-    let (v, _) = own_only(&app, &root, found(many(&r.files)?)?)?;
-    Ok(Json(json!({"most": VERSIONS, "records": v.iter().map(|x| json!({"entry": x.id, "seq": x.seq, "content": x.content, "note": x.note})).collect::<Vec<_>>()})))
+    let (v, _) = own_only(&app, &root, found(many(&r.files)?)?).await?;
+    let own = identity::ledgers(&app, &root);
+    Ok(Json(json!({"most": VERSIONS, "records": v.iter().map(|x| json!({"entry": x.id, "seq": x.seq, "content": x.content, "note": x.note, "ledger": own.get(&x.by).cloned().flatten().map(|l| l.0)})).collect::<Vec<_>>()})))
 }
 #[derive(Deserialize)]
 pub struct Chosen { entry: String, #[serde(default)] label: String }
@@ -386,13 +398,13 @@ pub async fn add_records(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r
     limit(&app, &a, "grant", 12)?;
     if !works::is_author(&app, &a, &w) { return Err(err::forbidden("not the author")) }
     let root = works::author_of(&app, &w).ok_or_else(|| err::missing("author"))?;
-    let (all, keys) = own_only(&app, &root, found(many(&r.files)?)?)?;
+    let (all, keys) = own_only(&app, &root, found(many(&r.files)?)?).await?;
     let mut v = vec![];
     for c in &r.entries { v.push((all.iter().find(|x| x.id == c.entry).ok_or_else(|| err::missing("record"))?, label(&c.label))) }
     if v.is_empty() { return Err(err::form("entries")) }
     app.db.tx(|c| -> Api<()> {
         for (x, l) in &v {
-            let facts = json!({"note": x.note, "whole": x.whole, "keys": keys});
+            let facts = json!({"note": x.note, "whole": x.whole, "keys": keys, "by": x.by});
             c.execute("INSERT OR IGNORE INTO records(work,root,entry,seq,content,label,state,facts,at) VALUES(?,?,?,?,?,?,'waiting',?,?)", params![w, root, x.id, x.seq as i64, x.content, l, facts.to_string(), now()])?;
             c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![x.id, w])?;
         }
@@ -430,8 +442,10 @@ async fn record_again(app: &App, w: &str) {
 const ORDER: &str = "ORDER BY time IS NULL, time, seq, at, entry";
 fn rows(app: &App, w: &str) -> Vec<Value> {
     let Some(root) = works::author_of(app, w) else { return vec![] };
-    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? {ORDER}"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"]})) })?.collect(); r }).unwrap_or_default()
-        .into_iter().enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
+    let own = identity::ledgers(app, &root);
+    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? {ORDER}"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"], "by": f["by"]})) })?.collect(); r }).unwrap_or_default()
+        // A record in the ledger of an address the identity has let go of is no longer the author's.
+        .into_iter().filter_map(|mut x| { let l = match x["by"].as_str() { None => None, Some(k) => own.get(k)?.clone() }; x["ledger"] = l.map_or(Value::Null, |(r, a)| json!({"role": r, "address": a})); Some(x) }).enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
 }
 /// How many there are, how many are borne out by the chain, and the latest of them.
 pub fn records_brief(app: &App, w: &str) -> Value {
@@ -473,22 +487,23 @@ pub async fn drop_record(State(app): S, Me(a): Me, Path((w, id)): Path<(String, 
 mod tests {
     use super::*;
     fn h(issuer: &str, grantee: &str) -> Hop { Hop { issuer: issuer.into(), grantee: grantee.into(), work: "w".into(), stand: "ok".into(), from: Some(100), to: Some(10_000_000), ..Default::default() } }
-    fn o() -> Origin { Origin::Author("a".into(), vec!["v".into(), "w".into()]) }
+    fn o() -> Origin { Origin::Author(vec!["a".into(), "a2".into()], vec!["v".into(), "w".into()]) }
     #[test]
     fn states() {
         let v = vec![h("a", "b"), h("b", "c")];
-        assert_eq!(state(&v, Some("c"), o(), 1000).0, "ok");
-        assert_eq!(state(&v, Some("x"), o(), 1000).0, "not-author");
-        assert_eq!(state(&v, Some("c"), Origin::Author("z".into(), vec![]), 1000).0, "other-issuer");
-        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), vec![]), 1000).0, "no-record");
-        assert_eq!(state(&v, Some("c"), Origin::Author("a".into(), vec!["y".into()]), 1000).0, "other-work");
-        assert_eq!(state(&v, Some("c"), o(), 50).0, "early");
-        assert_eq!(state(&v, Some("c"), o(), 10_000_000 - 100).0, "soon");
-        assert_eq!(state(&v, Some("c"), o(), 10_000_001).0, "upstream");
-        let mut x = v.clone(); x[0].to = None; assert_eq!(state(&x, Some("c"), o(), 10_000_001), ("expired", Some(1)));
-        let mut x = v.clone(); x[0].stand = "revoked".into(); assert_eq!(state(&x, Some("c"), o(), 1000), ("upstream", Some(0)));
-        let mut x = v.clone(); x[1].stand = "revoked".into(); assert_eq!(state(&x, Some("c"), o(), 1000), ("revoked", Some(1)));
-        let mut x = v.clone(); x[1].stand = "waiting".into(); assert_eq!(state(&x, Some("c"), o(), 1000).0, "waiting");
-        let mut x = v; x[0].stand = "broken".into(); assert_eq!(state(&x, Some("c"), o(), 1000).0, "broken");
+        assert_eq!(state(&v, &["c".to_string()], o(), 1000).0, "ok");
+        assert_eq!(state(&v, &["x".to_string()], o(), 1000).0, "not-author");
+        assert_eq!(state(&[h("a2", "b2")], &["b".to_string(), "b2".to_string()], o(), 1000).0, "ok");
+        assert_eq!(state(&v, &["c".to_string()], Origin::Author(vec!["z".into()], vec![]), 1000).0, "other-issuer");
+        assert_eq!(state(&v, &["c".to_string()], Origin::Author(vec!["a".into()], vec![]), 1000).0, "no-record");
+        assert_eq!(state(&v, &["c".to_string()], Origin::Author(vec!["a".into()], vec!["y".into()]), 1000).0, "other-work");
+        assert_eq!(state(&v, &["c".to_string()], o(), 50).0, "early");
+        assert_eq!(state(&v, &["c".to_string()], o(), 10_000_000 - 100).0, "soon");
+        assert_eq!(state(&v, &["c".to_string()], o(), 10_000_001).0, "upstream");
+        let mut x = v.clone(); x[0].to = None; assert_eq!(state(&x, &["c".to_string()], o(), 10_000_001), ("expired", Some(1)));
+        let mut x = v.clone(); x[0].stand = "revoked".into(); assert_eq!(state(&x, &["c".to_string()], o(), 1000), ("upstream", Some(0)));
+        let mut x = v.clone(); x[1].stand = "revoked".into(); assert_eq!(state(&x, &["c".to_string()], o(), 1000), ("revoked", Some(1)));
+        let mut x = v.clone(); x[1].stand = "waiting".into(); assert_eq!(state(&x, &["c".to_string()], o(), 1000).0, "waiting");
+        let mut x = v; x[0].stand = "broken".into(); assert_eq!(state(&x, &["c".to_string()], o(), 1000).0, "broken");
     }
 }
