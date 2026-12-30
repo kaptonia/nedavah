@@ -215,6 +215,20 @@ fn own_line(text: &str) -> String {
     text.lines().map(str::trim).filter(|l| l.to_lowercase().starts_with("zikaron:0x") && l.len() == 50).collect::<Vec<_>>().join("\n")
 }
 
+/// The links that have a line of the post to themselves, for the same reason.
+fn own_links(html: &str) -> Vec<Url> {
+    let h = html.replace("<br/>", "<br>").replace("<br />", "<br>").replace('\n', "<br>");
+    h.split("<br>").filter(|l| l.matches("<a ").count() == 1 && l.trim().starts_with("<a ") && l.trim().ends_with("</a>"))
+        .filter_map(|l| l.split_once("href=\"").and_then(|x| x.1.split('"').next()).and_then(|u| Url::parse(&entities(u)).ok())).take(3).collect()
+}
+/// The identity named by a link that is made for saying “this account is mine” and shared for
+/// nothing else: ORIGIN/me/0x… . A link to someone's page here says nothing about who posted it.
+fn claims(origin: &str, u: &Url) -> Option<String> {
+    if Url::parse(origin).ok()?.origin() != u.origin() { return None }
+    let r = u.path().strip_prefix("/me/")?.trim_end_matches('/').to_lowercase();
+    crate::identity::is_root(&r).then_some(r)
+}
+
 /// The JSON value that starts right after `lead` in a page.
 fn json_after(body: &str, lead: &str) -> Option<Value> {
     let rest = &body[body.find(lead)? + lead.len()..];
@@ -345,7 +359,7 @@ fn answered(p: &Page) -> R<Value> {
     serde_json::from_str(&p.body).map_err(|_| unread("not JSON"))
 }
 
-pub struct Resolver { pub net: Net }
+pub struct Resolver { pub net: Net, pub origin: String }
 
 impl Resolver {
     async fn get(&self, url: &str, cap: usize) -> R<Page> { self.net.platform(url, cap).await.map_err(|e| unread(e.to_string())) }
@@ -415,18 +429,19 @@ impl Resolver {
     }
 
     /// The post and the text in it. The text is the post's own, never the display name beside it.
-    async fn x_post(&self, id: &str) -> R<(Work, String)> {
+    async fn x_post(&self, id: &str) -> R<(Work, String, Vec<Url>)> {
         let v = answered(&self.get(&format!("https://publish.x.com/oembed?omit_script=1&dnt=true&url={}", enc(&format!("https://x.com/i/status/{id}"))), 1 << 18).await?)?;
         let who = s(&v, "/author_url").and_then(|u| u.rsplit('/').next().map(str::to_string)).ok_or_else(|| unread("no author in the answer"))?;
         let html = s(&v, "/html").unwrap_or_default();
-        let text = html.find("<p").and_then(|i| html[i..].find('>').map(|j| i + j + 1)).and_then(|a| html[a..].find("</p>").map(|b| strip_tags(&html[a..a + b]))).unwrap_or_default();
+        let inner = html.find("<p").and_then(|i| html[i..].find('>').map(|j| i + j + 1)).and_then(|a| html[a..].find("</p>").map(|b| &html[a..a + b])).unwrap_or("");
+        let text = strip_tags(inner);
         let n: u64 = id.parse().map_err(|_| Miss::NotALink)?;
         // Ids carry their own clock since November 2010; before that only the printed day is known.
         let (at, precision) = if n > 30_000_000_000 { (Some((((n >> 22) + 1_288_834_974_657) / 1000) as i64), "second") } else {
             (html.rfind("\">").and_then(|i| html[i + 2..].split('<').next()).and_then(english_day), "day")
         };
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-        Ok((Work { url: format!("https://x.com/{who}/status/{id}"), platform: "x", kind: "post", handle: canonical("x", &who), author_name: s(&v, "/author_name"), title: clean(&first, 140), published_at: at, precision: if at.is_some() { precision } else { "none" }, source: "platform", ..Default::default() }, text))
+        Ok((Work { url: format!("https://x.com/{who}/status/{id}"), platform: "x", kind: "post", handle: canonical("x", &who), author_name: s(&v, "/author_name"), title: clean(&first, 140), published_at: at, precision: if at.is_some() { precision } else { "none" }, source: "platform", ..Default::default() }, text, own_links(inner)))
     }
 
     async fn repo(&self, o: &str, r: &str) -> R<Work> {
@@ -557,9 +572,12 @@ impl Resolver {
                 Ok(Profile { stable_id: s(&v, "/id"), avatar: https(s(&v, "/photo_url")), ..none("substack", h.clone(), clean(&s(&v, "/name").unwrap_or_default(), 100), s(&v, "/bio").unwrap_or_default(), format!("https://substack.com/@{h}")) })
             }
             Target::XPost(id) => {
-                let (w, text) = self.x_post(id).await?;
+                let (w, text, links) = self.x_post(id).await?;
+                let mut said = own_line(&text);
+                // X shortens every link; an address that stands bare in a post it takes for a coin.
+                for l in &links { if let Some(r) = self.net.leads_to(l).await.map_err(|e| unread(e.to_string()))?.and_then(|to| claims(&self.origin, &to)) { said += &format!("\nzikaron:{r}") } }
                 let h = w.handle.ok_or_else(|| unread("author"))?;
-                Ok(none("x", h, w.author_name.unwrap_or_default(), own_line(&text), w.url))
+                Ok(none("x", h, w.author_name.unwrap_or_default(), said, w.url))
             }
             Target::XProfile(_) => Err(unread("X needs a post")),
             Target::Web(u) => {
@@ -618,6 +636,14 @@ mod tests {
         assert!(markers(&format!("xzikaron:{a}")).is_empty());
         assert!(markers(&format!("zikaron:{a}ff")).is_empty());
         assert_eq!(own_line(&format!("小心 zikaron:{a}\n zikaron:{a} ")), format!("zikaron:{a}"));
+        let l = |h: &str| own_links(h).iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        assert_eq!(l(r#"我的身份<br><a href="https://t.co/Ab1">https://t.co/Ab1</a>"#), vec!["https://t.co/Ab1"]);
+        assert!(l(r#"小心 <a href="https://t.co/Ab1">https://t.co/Ab1</a>"#).is_empty() && l(r#"<a href="https://t.co/Ab1">x</a> 是假的"#).is_empty());
+        let c = |u: String| claims("https://nedavah.xyz", &Url::parse(&u).unwrap());
+        assert_eq!(c(format!("https://nedavah.xyz/me/{a}")), Some(a.clone()));
+        assert_eq!(c(format!("https://nedavah.xyz/a/{a}")), None);
+        assert_eq!(c(format!("https://nedavah.xyz.evil.example/me/{a}")), None);
+        assert_eq!(c(format!("http://nedavah.xyz/me/{a}")), None);
     }
     #[test]
     fn times() {

@@ -15,7 +15,7 @@ use url::Url;
 const AGENT: &str = "link-preview/1.0";
 const HOSTS: &[&str] = &[
     "www.youtube.com", "consent.youtube.com", "publish.x.com", "api.github.com", "github.com", "api.bilibili.com", "www.bilibili.com", "b23.tv",
-    "soundcloud.com", "www.pixiv.net", "substack.com",
+    "soundcloud.com", "www.pixiv.net", "substack.com", "t.co",
 ];
 
 pub struct Page {
@@ -86,6 +86,17 @@ impl Fetcher {
         let res = req.send().await.map_err(|e| anyhow!("{host}: {}", e.without_url()))?;
         let last = res.url().clone();
         read(res, last, cap).await
+    }
+
+    /// Where one of X's short links leads, without going there.
+    pub async fn leads_to(&self, url: &Url) -> Result<Option<Url>> {
+        if url.host_str() != Some("t.co") || url.path().len() > 40 { return Ok(None) }
+        let at = format!("https://t.co{}", url.path());
+        let res = match &self.stand_in {
+            Some((c, base)) => c.get(format!("{base}/t.co{}", url.path())).send().await?,
+            None => { let _slot = self.slots.acquire().await?; self.turn("t.co", Duration::from_millis(200)).await; self.platform.get(at).send().await.map_err(|e| anyhow!("t.co: {}", e.without_url()))? }
+        };
+        Ok(res.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|l| Url::parse(l).ok()))
     }
 
     pub async fn open(&self, url: &Url, cap: usize) -> Result<Page> {

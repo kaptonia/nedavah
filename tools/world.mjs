@@ -42,7 +42,7 @@ const room = createServer(async (q, r) => {
   const u = new URL(q.url, 'http://x'), seg = u.pathname.split('/').filter(Boolean); try {
     if (q.method === 'POST') { let b = ''; for await (const c of q) b += c; const f = DO[seg[0]]; if (!f) { r.writeHead(404); return r.end('{}'); } const a = b ? JSON.parse(b) : {}; try { const o = await turn(a.root || seg[0], () => f(a)); r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify(o)); } catch (e) { console.error(seg[0], e.message); r.writeHead(422, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ error: { code: 'E_ROOM', message: e.message.slice(0, 300) } })); } }
     if (seg[0] === 'art') { r.writeHead(200, { 'content-type': 'image/svg+xml' }); return r.end(art(seg[1])); }
-    const x = seg[0]?.includes('.') && platform(seg[0], '/' + u.pathname.split('/').slice(2).join('/'), u.searchParams); if (!x) { r.writeHead(404, { 'x-not-mine': '1' }); return r.end(); } r.writeHead(x[0], { 'content-type': x[1] }); r.end(x[2]);
+    const x = seg[0]?.includes('.') && platform(seg[0], '/' + u.pathname.split('/').slice(2).join('/'), u.searchParams); if (!x) { r.writeHead(404, { 'x-not-mine': '1' }); return r.end(); } r.writeHead(x[0], { 'content-type': x[1], ...(x[3] ? { location: x[3] } : {}) }); r.end(x[2]);
   } catch (e) { console.error(e); r.writeHead(500); r.end(); }
 });
 const kids = []; let going = false; async function stop(c = 0) { if (going) return; going = true; await Promise.all(kids.map(k => k.exitCode !== null ? 0 : new Promise(r => { k.once('exit', r); k.kill('SIGINT'); }))); room.close(); await erv('down').catch(() => { }); process.exit(c); }

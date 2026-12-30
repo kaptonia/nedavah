@@ -60,7 +60,7 @@ impl App {
         Ok(Arc::new(App {
             db: db::Db::open(&cfg.data.join("nedavah.db"))?,
             bus: live::Bus::default(),
-            resolver: resolve::Resolver { net: Arc::new(fetch::Fetcher::new(cfg.stand_in.clone(), cfg.host())?) },
+            resolver: resolve::Resolver { net: Arc::new(fetch::Fetcher::new(cfg.stand_in.clone(), cfg.host())?), origin: cfg.origin.clone() },
             chains,
             gates: Default::default(),
             grants_wake: Default::default(),
