@@ -1,5 +1,5 @@
 /* 换页：地址一变，画对应的一页。每页交回一个收拾的函数。 */
-import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen } from './util.js';
+import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen, spoken } from './util.js';
 import { me, conf, load, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
 import { MARK } from './mark.js';
@@ -29,8 +29,8 @@ function chrome() {
   put(foot, el('div', { class: 'wrap' }, el('span', {}, conf.sample ? S.sample : 'nedavah'), el('span', { class: 'grow' }), conf.sample && el('a', { href: '/stage' }, S.stage.title), el('a', { href: '/about' }, S.about.title), el('a', { href: '/about#rules' }, S.about.rules)));
 }
 addEventListener('scroll', () => head.classList.toggle('scrolled', scrollY > 4), { passive: true });
-let undo = null, turn = 0, was = null; const spots = new Map(); history.scrollRestoration = 'manual'; if (!history.state?.k) history.replaceState({ ...history.state, k: Math.random() }, '');
-export const go = (u, { replace } = {}) => { if (u !== location.pathname + location.search + location.hash) { spots.set(history.state?.k, scrollY); history[replace ? 'replaceState' : 'pushState']({ k: Math.random() }, '', u); } show(); };
+let undo = null, turn = 0, was = null; const spots = new Map(); history.scrollRestoration = 'manual'; for (const k of ['pushState', 'replaceState']) { const f = history[k].bind(history); history[k] = (s, t, u) => f(s, t, spoken(u ?? location.href)); } history.replaceState(history.state?.k ? history.state : { ...history.state, k: Math.random() }, '');
+export const go = (u, { replace } = {}) => { if (spoken(u) !== location.pathname + location.search + location.hash) { spots.set(history.state?.k, scrollY); history[replace ? 'replaceState' : 'pushState']({ k: Math.random() }, '', u); } show(); };
 /* 整个页面随地址变的几处：高亮的那一栏、会话页的版式 */
 const settle = () => { const p = location.pathname; document.body.dataset.page = tab() || 'x'; document.body.classList.toggle('chatting', p.startsWith('/messages')); document.body.classList.toggle('inroom', /^\/messages\/./.test(p)); chrome(); };
 /* 换页：旧的留在原处，新的在后面画好再换上；到时候还没好，就先换上它的占位 */

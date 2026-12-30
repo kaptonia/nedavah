@@ -292,9 +292,12 @@ async fn statics(State(app): S, r: Request) -> Response {
     let Ok(t) = tokio::fs::read_to_string(app.cfg.web.join("index.html")).await else { return (StatusCode::INTERNAL_SERVER_ERROR, "no index").into_response() };
     let mut tag = String::new();
     for f in ["style.css", "js/main.js"] { if let Ok(b) = tokio::fs::read(app.cfg.web.join(f)).await { tag += &hex_encode(&sha256(&b)[..5]) } }
-    let (title, about) = works::preview(&app, &p);
+    // Whoever draws the card for a link sees its address and nothing else, so the address says the language.
+    let zh = !r.uri().query().unwrap_or("").split('&').any(|q| q == "lang=en");
+    let see = works::preview(&app, &p, zh);
+    let image = see.image.unwrap_or_else(|| format!("{}/card-{}.png", app.cfg.origin, if zh { "zh" } else { "en" }));
     let e = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-    let t = t.replace("{{title}}", &e(&title)).replace("{{about}}", &e(&about)).replace("{{url}}", &e(&format!("{}/{p}", app.cfg.origin))).replace("{{v}}", &tag).replace("{{conf}}", &config_json(&app).to_string().replace('<', "\\u003c"));
+    let t = t.replace("{{lang}}", if zh { "zh" } else { "en" }).replace("{{image}}", &e(&image)).replace("{{title}}", &e(&see.title)).replace("{{about}}", &e(&see.about)).replace("{{url}}", &e(&format!("{}/{p}{}", app.cfg.origin, if zh { "" } else { "?lang=en" }))).replace("{{v}}", &tag).replace("{{conf}}", &config_json(&app).to_string().replace('<', "\\u003c"));
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], t).into_response()
 }
 fn file(r: &Request, p: &str, b: Vec<u8>) -> Response {

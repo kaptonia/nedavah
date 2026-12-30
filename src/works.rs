@@ -364,13 +364,23 @@ pub async fn recheck(app: Arc<App>) {
     }
 }
 
-/// Title and line for a link preview.
-pub fn preview(app: &App, path: &str) -> (String, String) {
-    let site = ("nedavah".to_string(), "订阅和支持自己喜欢的创作者，在这里与他们建立连接".to_string());
-    if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) { let b = brief(app, &r); return (format!("{} · nedavah", b["title"].as_str().unwrap_or("")), [b["authorName"].as_str(), b["line"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ")) }
-    if let Some(n) = path.strip_prefix("c/").and_then(|a| crate::company::title(app, &a.to_lowercase())) { return (format!("{n} · nedavah"), site.1) }
-    if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) { return (format!("{} · nedavah", p.title), identity::kept(app, &p.root).and_then(|a| a.0.name).unwrap_or(site.1)) }
-    if let Some((a, _, _)) = path.strip_prefix("a/").or_else(|| path.strip_prefix("me/")).filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return (format!("{n} · nedavah"), site.1) } }
-    if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return (format!("{} (@{h}) · nedavah", c["name"].as_str().unwrap_or("")), site.1) } }
-    site
+/// What a link says of itself where it is posted: a title, a line, and a picture when the page has
+/// one of its own.
+pub struct Preview { pub title: String, pub about: String, pub image: Option<String> }
+pub fn preview(app: &App, path: &str, zh: bool) -> Preview {
+    let line = if zh { "订阅和支持自己喜欢的创作者，在这里与他们建立连接" } else { "Subscribe to and support the creators you love, and connect with them here" };
+    let say = |title: String, about: Option<String>, image: Option<String>| Preview { title: format!("{title} · nedavah"), about: about.filter(|a| !a.is_empty()).unwrap_or_else(|| line.into()), image };
+    let pic = |v: &Value| v.as_str().filter(|s| s.starts_with("https://") || s.starts_with('/')).map(|s| if s.starts_with('/') { format!("{}{s}", app.cfg.origin) } else { s.to_string() });
+    if let Some(r) = path.strip_prefix("w/").and_then(|i| load(app, i)).filter(|r| here(app, r)) {
+        let b = brief(app, &r);
+        return say(b["title"].as_str().unwrap_or("").into(), Some([b["authorName"].as_str(), b["line"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ")), pic(&b["thumb"]).or_else(|| pic(&b["picture"])));
+    }
+    if let Some(n) = path.strip_prefix("c/").and_then(|a| crate::company::title(app, &a.to_lowercase())) { return say(n, None, None) }
+    if let Some(p) = path.strip_prefix("p/").and_then(|i| crate::projects::load(app, i)).filter(|p| crate::projects::title(app, &p.id).is_some()) {
+        let cover = crate::projects::brief_of(app, &p.id).and_then(|b| pic(&b["cover"]));
+        return say(p.title.clone(), identity::kept(app, &p.root).and_then(|a| a.0.name), cover);
+    }
+    if let Some((a, _, _)) = path.strip_prefix("a/").or_else(|| path.strip_prefix("me/")).filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return say(n, None, None) } }
+    if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return say(format!("{} (@{h})", c["name"].as_str().unwrap_or("")), None, None) } }
+    Preview { title: "nedavah".into(), about: line.into(), image: None }
 }

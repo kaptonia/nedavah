@@ -144,3 +144,5 @@ export const b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s
 export const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 export const isPhone = () => matchMedia('(max-width:760px)').matches;
 export { S, LANG };
+/* 地址里写明语言：英文界面带 lang=en，中文不带。贴到别处时，那边抓卡片的程序只看得到地址 */
+export const spoken = u => { const x = new URL(u, location.href); LANG === 'en' ? x.searchParams.set('lang', 'en') : x.searchParams.delete('lang'); return x.pathname + x.search + x.hash; };
