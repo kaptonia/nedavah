@@ -342,7 +342,10 @@ pub async fn watch(app: Arc<App>) {
 /// So many versions of one work, and so many to a page.
 const VERSIONS: usize = 100;
 const PAGE: i64 = 20;
-struct Rec { id: String, seq: u64, content: String, note: Option<String>, whole: bool, by: String }
+struct Rec { id: String, stretch: u8, seq: u64, content: String, note: Option<String>, whole: bool, by: String }
+/// The format an entry is written in. An address that went from the first to the second began to
+/// number its entries anew, so the two are stretches of one ledger, the first before the second.
+fn stretch(e: &Accepted) -> u8 { match e { Accepted::V1(_) => 1, Accepted::V2(_) => 2 } }
 fn seq(e: &Accepted) -> u64 { match e { Accepted::V1(e) => e.seq, Accepted::V2(e) => e.seq } }
 fn many(v: &[String]) -> Api<Vec<Vec<u8>>> { if v.is_empty() || v.len() > VERSIONS { return Err(err::form("files")) } v.iter().map(|f| base64::engine::general_purpose::STANDARD.decode(f).map_err(|_| err::form("file"))).collect() }
 /// The records in the files handed in: record files, authorization files that carry some, or
@@ -361,7 +364,7 @@ fn found(files: Vec<Vec<u8>>) -> Api<Vec<Rec>> {
             pile.insert(e.id_hex(), s);
         }
     }
-    let mut v: Vec<Rec> = pile.values().filter_map(|x| doc::accept(x).ok()).filter(|e| kind(e) == "history").filter_map(|e| Some(Rec { id: e.id_hex(), seq: seq(&e), by: signer(&e), content: text(&e, "content")?, note: text(&e, "note_md").map(|n| crate::resolve::clean(&n, 100)), whole: e.body().member("mode").and_then(|m| m.member("mark")).and_then(Z::as_str) == Some("bytes-sha256/1") })).collect();
+    let mut v: Vec<Rec> = pile.values().filter_map(|x| doc::accept(x).ok()).filter(|e| kind(e) == "history").filter_map(|e| Some(Rec { id: e.id_hex(), stretch: stretch(&e), seq: seq(&e), by: signer(&e), content: text(&e, "content")?, note: text(&e, "note_md").map(|n| crate::resolve::clean(&n, 100)), whole: e.body().member("mode").and_then(|m| m.member("mark")).and_then(Z::as_str) == Some("bytes-sha256/1") })).collect();
     if v.is_empty() { return Err(err::coded(422, "E_NOT_RECORD")) }
     v.sort_by_key(|x| x.seq);
     Ok(v)
@@ -388,7 +391,7 @@ pub async fn look(State(app): S, Me(a): Me, Json(r): Json<Look>) -> Api<Json<Val
     let root = identity::root_of(&app, &a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR"))?;
     let (v, _) = own_only(&app, &root, found(many(&r.files)?)?).await?;
     let own = identity::ledgers(&app, &root);
-    let mut v = ordered(v, |x| (own.get(&x.by).cloned().flatten().map(|l| l.1).unwrap_or_default(), x.seq as i64, None));
+    let mut v = ordered(v, |x| (format!("{}/{}", own.get(&x.by).cloned().flatten().map(|l| l.1).unwrap_or_default(), x.stretch), x.seq as i64, None));
     v.reverse();
     Ok(Json(json!({"most": VERSIONS, "records": v.iter().map(|x| json!({"entry": x.id, "seq": x.seq, "content": x.content, "note": x.note, "ledger": own.get(&x.by).cloned().flatten().map(|l| l.0)})).collect::<Vec<_>>()})))
 }
@@ -409,7 +412,7 @@ pub async fn add_records(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r
     if v.is_empty() { return Err(err::form("entries")) }
     app.db.tx(|c| -> Api<()> {
         for (x, l) in &v {
-            let facts = json!({"note": x.note, "whole": x.whole, "keys": keys, "by": x.by});
+            let facts = json!({"note": x.note, "whole": x.whole, "keys": keys, "by": x.by, "stretch": x.stretch});
             c.execute("INSERT OR IGNORE INTO records(work,root,entry,seq,content,label,state,facts,at) VALUES(?,?,?,?,?,?,'waiting',?,?)", params![w, root, x.id, x.seq as i64, x.content, l, facts.to_string(), now()])?;
             c.execute("INSERT OR IGNORE INTO grant_watch VALUES(?,?)", params![x.id, w])?;
         }
@@ -446,9 +449,9 @@ async fn record_again(app: &App, w: &str) {
     let _ = app.db.tx(|c| -> rusqlite::Result<()> { for (id, st, f, time) in &told { c.execute("UPDATE records SET state=?, facts=?, time=?, checked_at=? WHERE work=? AND entry=?", params![st, f, time, now(), w, id])?; } Ok(()) });
     if changed { said(app, w, None) }
 }
-/// Oldest first. Within one ledger the entries' own numbers say which came first, and they are
+/// Oldest first. Within one stretch of a ledger the entries' own numbers say which came first, and they are
 /// known before the chain has been asked, so the order stays when the answer comes. Between two
-/// ledgers the moments on the chain decide, as far as they are known. `x`: ledger, number, moment.
+/// stretches the moments on the chain decide, as far as they are known. `x`: stretch, number, moment.
 fn ordered<T>(mut v: Vec<T>, x: impl Fn(&T) -> (String, i64, Option<i64>)) -> Vec<T> {
     v.sort_by_key(|r| { let k = x(r); (k.0, k.1) });
     let mut at: Vec<i64> = vec![];
@@ -465,11 +468,15 @@ fn ordered<T>(mut v: Vec<T>, x: impl Fn(&T) -> (String, i64, Option<i64>)) -> Ve
 fn rows(app: &App, w: &str) -> Vec<Value> {
     let Some(root) = works::author_of(app, w) else { return vec![] };
     let own = identity::ledgers(app, &root);
-    let v = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? ORDER BY at, entry"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"], "by": f["by"]})) })?.collect(); r }).unwrap_or_default()
+    let v = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? ORDER BY at, entry"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"], "by": f["by"], "stretch": f["stretch"]})) })?.collect(); r }).unwrap_or_default()
         // A record in the ledger of an address the identity has let go of is no longer the author's.
         .into_iter().filter_map(|mut x| { let l = match x["by"].as_str() { None => None, Some(k) => own.get(k)?.clone() }; x["ledger"] = l.map_or(Value::Null, |(r, a)| json!({"role": r, "address": a})); Some(x) }).collect::<Vec<_>>();
     // A record counts only while its owner is still the verified author.
-    ordered(v, |x| (x["ledger"]["address"].as_str().unwrap_or("").to_string(), x["seq"].as_i64().unwrap_or(0), x["at"].as_i64())).into_iter().enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
+    ordered(v, |x| {
+        let (seq, at) = (x["seq"].as_i64().unwrap_or(0), x["at"].as_i64());
+        // Added before the stretch was written down: the moment stands before the number.
+        (format!("{}/{}", x["ledger"]["address"].as_str().unwrap_or(""), x["stretch"].as_i64().unwrap_or(0)), if x["stretch"].is_null() { at.map_or(seq, |t| t * 1_000_000 + seq) } else { seq }, at)
+    }).into_iter().enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
 }
 /// How many there are, how many are borne out by the chain, and the latest of them.
 pub fn records_brief(app: &App, w: &str) -> Value {
@@ -518,6 +525,9 @@ mod tests {
         assert_eq!(o(&[("a", 9, None), ("a", 5, None), ("a", 12, None)]), "a5 a9 a12");
         assert_eq!(o(&[("a", 9, Some(900)), ("a", 5, None), ("a", 12, None)]), "a5 a9 a12");
         assert_eq!(o(&[("a", 9, Some(500)), ("a", 5, Some(700)), ("a", 12, Some(800))]), "a5 a9 a12");
+        // One address, two formats, each numbered from its own beginning.
+        assert_eq!(o(&[("a/2", 76, None), ("a/1", 76, None), ("a/2", 5, None), ("a/1", 9, None)]), "a/19 a/176 a/25 a/276");
+        assert_eq!(o(&[("a/2", 76, Some(300)), ("a/1", 76, Some(200)), ("a/2", 5, None), ("a/1", 9, Some(100))]), "a/19 a/176 a/25 a/276");
         assert_eq!(o(&[("a", 1, Some(100)), ("a", 2, Some(300)), ("b", 1, Some(200)), ("b", 2, None)]), "a1 b1 b2 a2");
     }
     #[test]
