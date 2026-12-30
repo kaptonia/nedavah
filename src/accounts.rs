@@ -208,7 +208,7 @@ pub fn notice_of(app: &App, to: &str, kind: &str, data: Value, instead: bool) {
 pub struct Before { before: Option<i64> }
 pub async fn notices(State(app): S, Me(a): Me, Query(q): Query<Before>) -> Api<Json<Value>> {
     let mut v: Vec<Value> = app.db.run(|c| { let mut s = c.prepare("SELECT id,kind,data,at,read FROM notices WHERE account=? AND id<? ORDER BY id DESC LIMIT 50")?; let r = s.query_map(params![a, q.before.unwrap_or(i64::MAX)], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "data": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or_default(), "at": r.get::<_, i64>(3)?, "read": r.get::<_, bool>(4)?})))?.collect(); r })?;
-    for n in &mut v { if let Some(w) = n["data"]["from"].as_str().map(str::to_string) { n["from"] = card(&app, &w) } if let Some(w) = n["data"]["work"].as_str().map(str::to_string) { n["title"] = json!(crate::works::title(&app, &w)) } if let Some(p) = n["data"]["project"].as_str().map(str::to_string) { n["title"] = json!(crate::projects::title(&app, &p)) } }
+    for n in &mut v { if n["kind"] == "seat" { if let Some(c) = n["data"]["company"].as_str().map(str::to_string) { n["open"] = json!(crate::members::asked(&app, &a, &c)) } } if let Some(w) = n["data"]["from"].as_str().map(str::to_string) { n["from"] = card(&app, &w) } if let Some(w) = n["data"]["work"].as_str().map(str::to_string) { n["title"] = json!(crate::works::title(&app, &w)) } if let Some(p) = n["data"]["project"].as_str().map(str::to_string) { n["title"] = json!(crate::projects::title(&app, &p)) } }
     Ok(Json(json!({"notices": v})))
 }
 pub async fn notices_read(State(app): S, Me(a): Me) -> Api<Json<Value>> {
@@ -263,6 +263,7 @@ pub async fn person(State(app): S, Maybe(me): Maybe, Path(who): Path<String>) ->
     let mut v = card(&app, &a);
     let (bio, dm, shown, at): (String, String, bool, i64) = app.db.run(|c| c.query_row("SELECT bio,dm,supports_shown,created_at FROM accounts WHERE address=?", [&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
     v["bio"] = json!(bio);
+    v["at"] = json!(crate::members::beside(&app, v["root"].as_str().unwrap_or(&a)));
     v["created"] = json!(at);
     v["mayWrite"] = json!(match (&me, dm.as_str()) { (None, _) => true, (Some(m), _) if *m == a => false, (Some(m), _) if blocked(&app, &a, m) => false, (_, "none") => false, (Some(m), "subs") => crate::monthly::tied(&app, &a, m), _ => true });
     v["blocked"] = json!(me.as_ref().is_some_and(|m| blocked(&app, m, &a)));

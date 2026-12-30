@@ -7,7 +7,7 @@ use crate::db::now;
 use crate::error::{self as err, Api};
 use crate::resolve::clean;
 use crate::web::{limit, Maybe, Me, S};
-use crate::{backers, identity, monthly, projects, works, App, ChainCtx};
+use crate::{backers, identity, members, monthly, projects, App, ChainCtx};
 use akhuzan_market::crypto::{hex_decode, hex_encode, random, sha256};
 use akhuzan_market::eth::{checksum, keccak256, parse_address};
 use anyhow::{anyhow, bail, Result};
@@ -29,16 +29,18 @@ pub const ROLES: [&str; 2] = ["chelek-holder", "chelek-manager"];
 const ANCHOR_ABI: &str = r#"[{"inputs":[{"internalType":"bytes32","name":"hash","type":"bytes32"}],"name":"anchor","outputs":[],"stateMutability":"nonpayable","type":"function"}]"#;
 const MONTHLY_ABI: &str = r#"[{"inputs":[{"internalType":"bytes32[]","name":"ids","type":"bytes32[]"}],"name":"cancel","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"to","type":"address"}],"name":"cancelAll","outputs":[],"stateMutability":"nonpayable","type":"function"}]"#;
 
-fn pad(a: &str) -> String { format!("{:0>64}", a.trim_start_matches("0x").to_lowercase()) }
-fn sel(s: &str) -> String { hex_encode(&keccak256(s.as_bytes())[..4]) }
+pub use crate::members::{beside, is_member, people};
+pub(crate) fn pad(a: &str) -> String { format!("{:0>64}", a.trim_start_matches("0x").to_lowercase()) }
+pub(crate) fn sel(s: &str) -> String { hex_encode(&keccak256(s.as_bytes())[..4]) }
+pub(crate) fn word_num(h: &str) -> u128 { num(h) }
 fn num(h: &str) -> u128 { let t = h.trim_start_matches('0'); if t.len() > 32 { u128::MAX } else { u128::from_str_radix(t, 16).unwrap_or(0) } }
 fn create2(from: &str, salt: &str, logic: &str) -> String {
     let init = keccak256(&hex_decode(&format!("3d602d80600a3d3981f3363d3d373d3d3d363d73{logic}5af43d82803e903d91602b57fd5bf3")).unwrap_or_default());
     format!("0x{}", hex_encode(&keccak256(&hex_decode(&format!("ff{}{}{}", from.trim_start_matches("0x"), salt, hex_encode(&init))).unwrap_or_default())[12..]))
 }
-fn chain(app: &App) -> &ChainCtx { &app.chains[0] }
+pub(crate) fn chain(app: &App) -> &ChainCtx { &app.chains[0] }
 /// One question to a contract. An answer of nothing, or a refusal, is an empty string.
-async fn ask(c: &ChainCtx, to: &str, data: String, at: &str) -> Result<String> {
+pub(crate) async fn ask(c: &ChainCtx, to: &str, data: String, at: &str) -> Result<String> {
     match c.rpc.call("eth_call", json!([{"to": to, "data": format!("0x{data}")}, at])).await { Ok(v) => Ok(v.as_str().unwrap_or("0x").trim_start_matches("0x").to_string()), Err(e) if e.to_string().contains("revert") => Ok(String::new()), Err(e) => Err(e) }
 }
 
@@ -56,7 +58,7 @@ pub async fn real(app: &App, a: &str) -> Result<Option<Real>> {
     Ok(Some(Real { ledger, over: num(&s) != 0 }))
 }
 /// `holder`, `manager`, or nothing, at this moment.
-async fn standing(app: &App, company: &str, who: &str) -> Result<Option<&'static str>> {
+pub(crate) async fn standing(app: &App, company: &str, who: &str) -> Result<Option<&'static str>> {
     let c = chain(app);
     let (h, m) = tokio::try_join!(ask(c, company, format!("{}{}", sel("holds(address)"), pad(who)), "latest"), ask(c, company, format!("{}{}", sel("managerOf(address)"), pad(who)), "latest"))?;
     Ok(if h.len() == 64 && num(&h) == 1 { Some("holder") } else if m.len() >= 64 && num(&m[..64]) == 1 { Some("manager") } else { None })
@@ -74,19 +76,15 @@ pub fn open(app: &App, a: &str) -> Option<Company> { load(app, a).filter(|c| ["o
 pub fn firm(app: &App, a: &str) -> Option<Value> { title(app, a).map(|n| json!({"address": a, "name": n})) }
 pub fn title(app: &App, a: &str) -> Option<String> { open(app, a).map(|c| c.name) }
 pub fn brief(app: &App, a: &str) -> Value { json!({"address": a, "name": open(app, a).map(|c| c.name)}) }
+/// With the faces of those it names, as beside a project of it.
+pub fn crewed(app: &App, a: &str) -> Value { let mut v = brief(app, a); v["members"] = json!(members::listed(app, a, false)); v }
 /// As an author would be shown in a list.
 pub fn face(app: &App, a: &str) -> Option<Value> { open(app, a).map(|c| json!({"root": a, "name": c.name, "avatar": null, "verified": false, "company": true, "takes": c.state == "open"})) }
-/// The accounts here that hold a seat in it or manage it, as far as they have said so.
-pub fn people(app: &App, a: &str) -> Vec<String> {
-    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT DISTINCT root FROM memberships WHERE company=? AND state='ok'")?; let r = s.query_map([a], |r| r.get(0))?.collect(); r }).unwrap_or_default();
-    v.iter().filter_map(|r| identity::kept(app, r)).flat_map(|x| x.0.here).collect()
-}
-pub fn is_member(app: &App, a: &str, account: &str) -> bool { people(app, a).iter().any(|x| x == account) }
 /// Whom a payment is told to: the author, and the company's people when it is the company's.
 pub fn hears(app: &App, root: &str, project: Option<&str>) -> Vec<String> {
     let of = match project { Some(p) => projects::load(app, p).and_then(|p| p.company), None => Some(root.to_string()) };
     let mut v = identity::kept(app, root).map(|a| a.0.here).unwrap_or_default();
-    if let Some(c) = of { for x in people(app, &c) { if !v.contains(&x) { v.push(x) } } }
+    if let Some(c) = of { for x in members::told(app, &c) { if !v.contains(&x) { v.push(x) } } }
     v
 }
 /// How much of what arrives the company keeps before the seats divide the rest.
@@ -104,64 +102,15 @@ pub async fn lately(app: &App, a: &str, age: i64) -> Result<Company> {
     if r.over && c.state == "open" { ended(app, a, None, "over"); say(app, a) }
     load(app, a).ok_or_else(|| anyhow!("unknown company"))
 }
-fn say(app: &App, a: &str) { app.bus.say(format!("author:{a}"), "author", json!({"root": a})) }
+pub(crate) fn say(app: &App, a: &str) { app.bus.say(format!("author:{a}"), "author", json!({"root": a})) }
 /// The money stops, as far as this site goes; each reader is told.
 fn ended(app: &App, a: &str, project: Option<&str>, why: &str) {
     match project { Some(p) => monthly::closed_for(app, "project=?", p, why), None => monthly::closed_for(app, "company=?", a, why) }
 }
 
-// ---------- a member's own word: which companies stand beside the name
-
-fn memberships(app: &App, root: &str) -> Vec<Value> {
-    app.db.run(|c| { let mut s = c.prepare("SELECT company,role,state,shown,checked_at FROM memberships WHERE root=? ORDER BY at")?; let r = s.query_map([root], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, i64>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>(); r }).unwrap_or_default()
-        .into_iter().map(|(a, role, state, shown, at)| json!({"address": a, "name": title(app, &a), "open": open(app, &a).is_some(), "role": role, "state": state, "shown": shown, "checked": at})).collect()
-}
-/// The one shown beside the name.
-pub fn beside(app: &App, root: &str) -> Option<Value> {
-    app.db.run(|c| c.query_row("SELECT company,role FROM memberships WHERE root=? AND state='ok' AND shown=1", [root], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()).ok().flatten().map(|(a, role)| json!({"address": a, "name": title(app, &a), "price": open(app, &a).filter(|c| c.state == "open").and_then(|c| c.price), "role": role}))
-}
-/// Asks the company about every address the identity has under the two roles.
-async fn hold(app: &Arc<App>, root: &str, a: &str) -> Result<Option<&'static str>> {
-    let who = identity::kept(app, root).map(|x| x.0.seats).unwrap_or_default();
-    let mut got = None;
-    for (_, w) in &who { match standing(app, a, w).await? { Some("holder") => { got = Some("holder"); break } Some(x) => got = Some(x), None => {} } }
-    app.db.run(|c| match got { Some(r) => c.execute("UPDATE memberships SET role=?, state='ok', checked_at=? WHERE root=? AND company=?", params![r, now(), root, a]), None => c.execute("UPDATE memberships SET state='gone', checked_at=? WHERE root=? AND company=?", params![now(), root, a]) })?;
-    Ok(got)
-}
-fn mine_of(app: &App, a: &str) -> Api<String> { identity::root_of(app, a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR")) }
-pub async fn mine(State(app): S, Me(a): Me) -> Api<Json<Value>> {
-    let root = identity::root_of(&app, &a);
-    let acts: Vec<Value> = acts(&app, "by_account=? AND state<>'dropped' ORDER BY at DESC LIMIT 50", [&a]).iter().map(|x| x.json(&app)).collect();
-    Ok(Json(json!({"companies": root.as_deref().map(|r| memberships(&app, r)).unwrap_or_default(), "seats": root.as_deref().and_then(|r| identity::kept(&app, r)).map(|x| x.0.seats.len()).unwrap_or(0), "root": root, "acts": acts})))
-}
+/// What this account has had written, for its own list.
+pub fn acts_by(app: &App, a: &str) -> Vec<Value> { acts(app, "by_account=? AND state<>'dropped' ORDER BY at DESC LIMIT 50", [a]).iter().map(|x| x.json(app)).collect() }
 fn address(t: &str) -> Api<String> { parse_address(t.trim()).ok_or_else(|| err::form("address")) }
-pub async fn join(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> {
-    limit(&app, &a, "company", 12)?;
-    let (root, t) = (mine_of(&app, &a)?, address(&t)?);
-    identity::at_most(&app, &root, 5).await.map_err(|e| err::unread(e.to_string()))?;
-    real(&app, &t).await.map_err(|e| err::unread(e.to_string()))?.ok_or_else(|| err::coded(404, "E_NO_COMPANY"))?;
-    app.db.run(|c| c.execute("INSERT OR IGNORE INTO memberships(root,company,role,state,shown,at,checked_at) VALUES(?1,?2,'','gone',NOT EXISTS(SELECT 1 FROM memberships WHERE root=?1 AND shown=1),?3,?3)", params![root, t, now()]))?;
-    let mut got = hold(&app, &root, &t).await.map_err(|e| err::unread(e.to_string()))?;
-    // Signed in a moment ago, perhaps: the identity is read once more before anybody is refused.
-    if got.is_none() { tokio::time::sleep(Duration::from_secs(2)).await; identity::refresh(&app, &root).await.map_err(|e| err::unread(e.to_string()))?; got = hold(&app, &root, &t).await.map_err(|e| err::unread(e.to_string()))?; }
-    if got.is_none() { app.db.run(|c| c.execute("DELETE FROM memberships WHERE root=? AND company=?", [&root, &t]))?; return Err(err::coded(403, "E_NOT_MEMBER")) }
-    say(&app, &root); say(&app, &t);
-    mine(State(app), Me(a)).await
-}
-#[derive(Deserialize)]
-pub struct Shown { company: Option<String> }
-pub async fn shown(State(app): S, Me(a): Me, Json(q): Json<Shown>) -> Api<Json<Value>> {
-    let root = mine_of(&app, &a)?;
-    app.db.run(|c| c.execute("UPDATE memberships SET shown=coalesce(company=?,0) WHERE root=?", params![q.company, root]))?;
-    say(&app, &root);
-    mine(State(app), Me(a)).await
-}
-pub async fn part(State(app): S, Me(a): Me, Path(t): Path<String>) -> Api<Json<Value>> {
-    let root = mine_of(&app, &a)?;
-    app.db.run(|c| c.execute("DELETE FROM memberships WHERE root=? AND company=?", [&root, &t.to_lowercase()]))?;
-    say(&app, &root); say(&app, &t.to_lowercase());
-    mine(State(app), Me(a)).await
-}
 
 // ---------- the page
 
@@ -174,10 +123,10 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(t): Path<String>) -> Api
     if let Some(rule) = &c.hidden { return Ok(Json(json!({"address": t, "real": true, "hidden": rule}))) }
     let c = lately(&app, &t, 60).await.unwrap_or(c);
     let kept = retention(&app, &t).await;
-    let roots: Vec<(String, String)> = app.db.run(|d| { let mut s = d.prepare("SELECT root,role FROM memberships WHERE company=? AND state='ok' AND shown=1 ORDER BY at")?; let r = s.query_map([&t], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r })?;
-    let members: Vec<Value> = roots.iter().filter(|(r, _)| crate::bindings::joined(&app, r)).map(|(r, role)| { let mut v = works::face_of(&app, r); v["role"] = json!(role); v }).collect();
+    // The seats are read again behind the page: whoever is found is asked, not shown.
+    if now() - c.read <= 1 { let (x, y) = (app.clone(), t.clone()); tokio::spawn(async move { members::lately(&x, &y).await }); }
     let member = me.as_deref().is_some_and(|m| is_member(&app, &t, m));
-    Ok(Json(json!({"address": t, "root": t, "company": true, "real": true, "open": c.state != "closed", "state": c.state, "over": c.state == "over", "name": c.name, "about": c.about, "price": c.price, "payout": {"address": c.ledger}, "ledger": c.ledger, "retention": kept, "members": members, "member": member, "since": c.at,
+    Ok(Json(json!({"address": t, "root": t, "company": true, "real": true, "open": c.state != "closed", "state": c.state, "over": c.state == "over", "name": c.name, "about": c.about, "price": c.price, "payout": {"address": c.ledger}, "ledger": c.ledger, "retention": kept, "members": members::listed(&app, &t, true), "member": member, "since": c.at,
         "projects": projects::shown_of_company(&app, &t), "supporters": backers::of_root(&app, &t, me.as_deref())})))
 }
 
@@ -333,20 +282,10 @@ pub async fn act(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<V
 // ---------- watching the companies
 
 pub async fn run(app: Arc<App>) {
-    let mut n = 0u64;
     loop {
         let mut by: BTreeMap<String, Vec<Act>> = BTreeMap::new();
         for x in acts(&app, "state IN ('written','posted','due') AND at>? ORDER BY at", [now() - 200 * 86400]) { by.entry(x.company.clone()).or_default().push(x) }
         for (a, l) in by { if let Err(e) = watch(&app, &a, l).await { tracing::warn!("company {a}: {e:#}") } }
-        // Who holds what, and where a company's ledger is, once a day; the sample more often.
-        if n.is_multiple_of(if app.cfg.sample { 5 } else { 20 }) {
-            let old = now() - if app.cfg.sample { 10 } else { 86400 };
-            let m: Vec<(String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT root,company FROM memberships WHERE checked_at<? ORDER BY checked_at LIMIT 20")?; let r = s.query_map([old], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r }).unwrap_or_default();
-            for (r, c) in m { let was = beside(&app, &r); if hold(&app, &r, &c).await.is_ok() && beside(&app, &r) != was { say(&app, &r); say(&app, &c) } }
-            let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT address FROM companies WHERE state='open' AND read_at<? LIMIT 20")?; let r = s.query_map([old], |r| r.get(0))?.collect(); r }).unwrap_or_default();
-            for a in v { let _ = lately(&app, &a, 5).await; }
-        }
-        n += 1;
         tokio::time::sleep(Duration::from_secs(if app.cfg.sample { 2 } else { 30 })).await;
     }
 }

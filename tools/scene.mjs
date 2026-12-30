@@ -48,10 +48,10 @@ export async function build({ scene, save, site, L, ahead }) {
     await project('ahe', 'summer', { title: '夏天明信片', about: '六张夏天的明信片，印了三百套。', purpose: '印刷与邮寄。', works: [w('133518020')] });
   });
   await step('订阅价', async () => { for (const [k, n] of [['linxia', 5], ['ahe', 3], ['zhou', 5], ['cat', 10], ['xiaoman', 4]]) await U[k].api(`/authors/${Z[k].root}/price`, { method: 'PUT', body: { amount: String(n * 1e6) } }); });
-  /* 一家公司：林夏六十席，周慕云四十席，小满是经理人。公司项目由林夏发起，公司的提案通过之后才公开 */
+  /* 一家公司：林夏五十席，周慕云三十席，老宋与阿燕各十席，小满是经理人。公司项目由林夏发起，公司的提案通过之后才公开 */
   const agree = async (k, project, o) => { const { act } = await U[k].api('/projects/' + project), x = await U[k].api('/acts/' + act.id), id = await F.post((await wallet('linxia-firm')).address, scene.firm, x.files, o); return { id, act: act.id }; }, state = async (k, act, s) => { for (let i = 0; i < 80; i++) { const x = await U[k].api('/acts/' + act); if (x.state === s) return x; if (x.state === 'refused') throw new Error('提案没有认 ' + x.why); await L.sleep(300); } throw new Error('提案没有到 ' + s); };
   if (scene.companies) await step('公司', async () => {
-    const [a, b, m] = await Promise.all(['linxia-firm', 'zhou-firm', 'xiaoman-firm'].map(wallet)); scene.firm = await F.found('渡口影像', [[a.address, 60], [b.address, 40]]); (scene.firms ||= {})[scene.firm] = { name: '渡口影像', holders: [a.address, b.address], manager: m.address }; save(); await F.appoint([a.address, b.address], scene.firm, m.address, ['nedavah']);
+    const [a, b, m, s, y] = await Promise.all(['linxia-firm', 'zhou-firm', 'xiaoman-firm', 'song-firm', 'yan-firm'].map(wallet)), all = [a, b, s, y].map(x => x.address); scene.firm = await F.found('渡口影像', [[a.address, 50], [b.address, 30], [s.address, 10], [y.address, 10]]); (scene.firms ||= {})[scene.firm] = { name: '渡口影像', holders: all, manager: m.address }; save(); await F.appoint(all, scene.firm, m.address, ['nedavah']);
     await project('linxia', 'ferry', { title: '渡口口述史', about: '请住在渡口边的老人讲桥修好以前的事，剪成一集一集的片子。', purpose: '录音设备、转写，与两位摄影的工钱。', works: [w('Lx1937rainB'), w('Lx1978bookD')], price: '6000000', company: scene.firm, page: { name: '渡口影像', about: '拍县城，也拍渡口。林夏与周慕云的工作室。', price: '9000000' } });
     const p = await agree('linxia', P.ferry); await state('linxia', p.act, 'posted'); await ahead(.05); await F.execute(a.address, scene.firm, p.id); await state('linxia', p.act, 'passed');
   });
@@ -62,6 +62,8 @@ export async function build({ scene, save, site, L, ahead }) {
   await step('十二月', async () => { await past(-scene.ahead / 86400); await S('shu', 'linxia', 10, { words: '借书证那集等了好久。' }); await S('ivy', 'firm', 20, {}); await S('linxia', 'ahe', 20, {}); await S('yan', 'ahe', 8, { work: w('129904411'), words: '想把这张挂在厨房。' }); await S('song', 'cat', 5, {}); await S('mei', 'linxia', 5, { project: P.county }); });
   if (scene.companies) await step('公司的成员与等候中的提案', async () => {
     await Promise.all([['linxia', 'chelek-holder'], ['zhou', 'chelek-holder'], ['xiaoman', 'chelek-manager']].map(async ([k, role]) => { await Z[k].role(await wallet(k + '-firm'), role).catch(e => { if (!/E_FACE_REFUSED/.test(e.message)) throw e; }); await U[k].api('/me/companies/' + scene.firm, { method: 'PUT' }); }));
+    /* 老宋与阿燕是普通用户，用持席钱包签名认出；老宋同意列出，阿燕还没有答 */ for (const k of ['song', 'yan']) { const w2 = await wallet(k + '-firm'), q = await U[k].api('/me/wallets', { method: 'POST', body: { address: w2.address } }); await U[k].api('/me/wallets', { method: 'POST', body: { nonce: q.nonce, signature: await L.K.signPersonal(w2.priv, q.message) } }); }
+    await U.song.api('/me', { method: 'PUT', body: { bio: '在渡口长大，负责录音，也帮着联系受访的老人。' } }); for (let i = 0; ; i++) { const c = (await U.song.api('/me/companies')).companies[0]; if (c?.state === 'ok') break; if (i > 60) throw new Error('没有认出老宋'); await L.sleep(500); } await U.song.api(`/me/companies/${scene.firm}/listed`, { method: 'PUT', body: { listed: true } });
     await project('zhou', 'bridge', { title: '桥与渡船', about: '把口述史里的三段话做成动画短片。', purpose: '配音与音乐。', works: [w('BV1Zm4y1k9Rt')], company: scene.firm }); await state('zhou', (await agree('zhou', P.bridge, { window: 14 * D })).act, 'posted');
   });
   await step('标识', async () => {

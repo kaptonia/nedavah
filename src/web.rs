@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, badges, chat, comments, company, grants, moderation, monthly, notes, projects, shop, terms, support, works, App};
+use crate::{accounts, badges, chat, comments, company, grants, members, moderation, monthly, notes, projects, shop, terms, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -157,7 +157,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/projects/{id}/meant", post(projects::meant)).route("/meant/{key}", put(projects::told).delete(projects::unmeant))
         .route("/companies/{address}", get(company::show)).route("/companies/{address}/acts", post(company::wish)).route("/companies/{address}/owing", get(monthly::owing_to))
         .route("/acts/{id}", get(company::act))
-        .route("/me/companies", get(company::mine).put(company::shown)).route("/me/companies/{address}", put(company::join).delete(company::part))
+        .route("/me/companies", get(members::mine).put(members::shown)).route("/me/companies/{address}", put(members::join).delete(members::part)).route("/me/companies/{address}/listed", put(members::list))
+        .route("/me/wallets", post(members::wallet)).route("/me/wallets/{address}", axum::routing::delete(members::unwallet))
         .route("/badges", get(badges::list).post(badges::make)).route("/badges/picture", post(badges::picture))
         .route("/badges/{id}", put(badges::edit).delete(badges::drop)).route("/badges/{id}/people", get(badges::people).post(badges::give)).route("/badges/{id}/people/{who}", delete(badges::back))
         .route("/me/badges", get(badges::given)).route("/me/badges/{id}", put(badges::answer)).route("/me/wears", put(badges::wear))

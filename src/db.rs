@@ -119,8 +119,14 @@ CREATE INDEX IF NOT EXISTS projects_company ON projects(company);
 -- Companies on the chain that a page or a project here belongs to. `none`: no page yet; `over`:
 -- the company named a successor and can do nothing more. What stands is what its own proposals said.
 CREATE TABLE IF NOT EXISTS companies(address TEXT PRIMARY KEY, ledger TEXT NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, price TEXT, version TEXT NOT NULL, state TEXT NOT NULL, hidden TEXT, at INTEGER NOT NULL, read_at INTEGER NOT NULL);
--- An author's own word that they hold a seat in a company or manage it, as the chain last bore out.
-CREATE TABLE IF NOT EXISTS memberships(root TEXT NOT NULL, company TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, shown INTEGER NOT NULL, at INTEGER NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(root,company));
+-- Who here is in a company: `who` is an author's identity or an account. `shown` is the one beside
+-- the name; `listed` is their answer to being named on the company's page, null until they give one.
+CREATE TABLE IF NOT EXISTS memberships(who TEXT NOT NULL, company TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, shown INTEGER NOT NULL, listed INTEGER, at INTEGER NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(who,company));
+-- The company's own word: the addresses that hold a seat or manage it, as last read.
+CREATE TABLE IF NOT EXISTS seats(company TEXT NOT NULL, address TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(company,address));
+-- Wallets that have signed that they are an account's.
+CREATE TABLE IF NOT EXISTS wallets(account TEXT NOT NULL, address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,address));
+CREATE INDEX IF NOT EXISTS wallets_address ON wallets(address);
 CREATE INDEX IF NOT EXISTS memberships_company ON memberships(company);
 -- Proposals written here for a company to pass, and what became of them.
 CREATE TABLE IF NOT EXISTS acts(id TEXT PRIMARY KEY, company TEXT NOT NULL, kind TEXT NOT NULL, project TEXT, file_hash TEXT NOT NULL, files TEXT NOT NULL, calls TEXT NOT NULL, contents TEXT NOT NULL, from_id INTEGER NOT NULL, proposal INTEGER, state TEXT NOT NULL, why TEXT, deadline INTEGER NOT NULL, expiry INTEGER NOT NULL, by_account TEXT NOT NULL, at INTEGER NOT NULL);

@@ -6,6 +6,7 @@ pub mod bindings;
 pub mod chat;
 pub mod comments;
 pub mod company;
+pub mod members;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -78,6 +79,7 @@ impl App {
         tokio::spawn(support::settle(self.clone()));
         tokio::spawn(projects::books(self.clone()));
         tokio::spawn(company::run(self.clone()));
+        if self.cfg.companies { tokio::spawn(members::run(self.clone())); }
         tokio::spawn(grants::watch(self.clone()));
         tokio::spawn(shop::run(self.clone()));
         tokio::spawn(web::sweep(self.clone()));

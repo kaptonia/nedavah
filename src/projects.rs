@@ -31,7 +31,7 @@ fn tell(app: &App, p: &Project) { say(app, &p.root); if let Some(c) = &p.company
 /// What a list shows. Without a cover of its own a project wears that of its newest work.
 fn brief(app: &App, p: &Project) -> Value {
     let cover = p.cover.as_ref().map(|c| format!("/avatars/{c}.jpg")).or_else(|| gathered(app, p).iter().find_map(|w| w["thumb"].as_str().or(w["picture"].as_str()).map(str::to_string)));
-    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "price": p.price, "open": p.open, "at": p.at, "stage": p.stage, "company": p.company.as_deref().map(|c| company::brief(app, c))})
+    json!({"id": p.id, "root": p.root, "title": p.title, "about": p.about, "purpose": p.purpose, "cover": cover, "own": p.cover, "price": p.price, "open": p.open, "at": p.at, "stage": p.stage, "company": p.company.as_deref().map(|c| if p.stage == "draft" { company::brief(app, c) } else { company::crewed(app, c) })})
 }
 /// Its works, newest first; one that is no longer on the site, or no longer this author's, is left out.
 fn gathered(app: &App, p: &Project) -> Vec<Value> {

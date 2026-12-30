@@ -139,6 +139,14 @@ fn of_account(app: &App, p: &str, h: &str, stable: Option<&str>) -> Vec<Value> {
     v.iter().map(|r| brief(app, r)).collect()
 }
 
+/// An author's works here, the latest first.
+pub fn latest(app: &App, root: &str, n: usize) -> Vec<Value> {
+    let mut works: Vec<Value> = bindings::of_root(app, root).iter().filter(|b| b.state == "ok").flat_map(|b| of_account(app, &b.platform, &b.handle, b.stable.as_deref())).filter(|w| w["root"] == root).collect();
+    works.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
+    works.truncate(n);
+    works
+}
+
 #[derive(Deserialize)]
 pub struct Older { before: Option<String> }
 /// What the authors and projects this account has subscribed to have put up, the latest first,
@@ -279,7 +287,7 @@ pub async fn authors(State(app): S, h: HeaderMap) -> Api<Response> {
     }).collect();
     Ok(tagged(&h, json!({"authors": v})))
 }
-fn bio(app: &App, a: &str) -> Option<String> { app.db.run(|c| c.query_row("SELECT bio FROM accounts WHERE address=?", [a], |r| r.get::<_, String>(0)).optional()).ok().flatten().filter(|b| !b.is_empty()) }
+pub fn bio(app: &App, a: &str) -> Option<String> { app.db.run(|c| c.query_row("SELECT bio FROM accounts WHERE address=?", [a], |r| r.get::<_, String>(0)).optional()).ok().flatten().filter(|b| !b.is_empty()) }
 fn face(app: &App, a: &identity::Author, b: &[Binding]) -> Option<String> {
     a.here.iter().find_map(|h| app.db.run(|c| c.query_row("SELECT avatar FROM accounts WHERE address=? AND avatar IS NOT NULL", [h], |r| r.get::<_, String>(0)).optional()).ok().flatten()).map(|s| format!("/avatars/{s}.jpg")).or_else(|| b.iter().filter(|x| x.state == "ok").find_map(|x| x.avatar.clone()))
 }
@@ -305,9 +313,7 @@ pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -
     if !own && a.moved.is_none() && !bindings::joined(&app, &root) { return Err(err::missing("author")) }
     { let (x, y) = (app.clone(), root.clone()); tokio::spawn(async move { bindings::check_all(&x, &y, false).await }); }
     let mut v = author_json(&app, &root);
-    let mut works: Vec<Value> = bindings::of_root(&app, &root).iter().filter(|b| b.state == "ok").flat_map(|b| of_account(&app, &b.platform, &b.handle, b.stable.as_deref())).filter(|w| w["root"] == root.as_str()).collect();
-    works.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
-    v["works"] = json!(works);
+    v["works"] = json!(latest(&app, &root, usize::MAX));
     v["supporters"] = json!(crate::backers::of_root(&app, &root, me.as_deref()));
     v["projects"] = json!(crate::projects::of_root(&app, &root, own));
     v["badges"] = json!(crate::badges::of_root(&app, &root));
