@@ -4,6 +4,7 @@ pub mod arbiters;
 pub mod backers;
 pub mod badges;
 pub mod bindings;
+pub mod card;
 pub mod chat;
 pub mod comments;
 pub mod company;

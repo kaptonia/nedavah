@@ -380,7 +380,14 @@ pub fn preview(app: &App, path: &str, zh: bool) -> Preview {
         let cover = crate::projects::brief_of(app, &p.id).and_then(|b| pic(&b["cover"]));
         return say(p.title.clone(), identity::kept(app, &p.root).and_then(|a| a.0.name), cover);
     }
-    if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return say(n, None, None) } }
-    if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return say(format!("{} (@{h})", c["name"].as_str().unwrap_or("")), None, None) } }
+    // Somebody's page, whichever part of it: their own card.
+    if let Some((r, (a, _, _))) = path.strip_prefix("a/").and_then(|p| p.split('/').next()).filter(|r| bindings::joined(app, r)).and_then(|r| Some((r, identity::kept(app, r)?))) { if let Some(n) = a.name { return say(n, None, crate::card::address(app, &format!("a-{r}"))) } }
+    if let Some(h) = path.strip_prefix('@') {
+        if let Some(a) = accounts::find(app, h) {
+            let c = card(app, &a);
+            let id = identity::root_of(app, &a).filter(|r| bindings::joined(app, r)).map_or_else(|| format!("u-{a}"), |r| format!("a-{r}"));
+            return say(format!("{} (@{h})", c["name"].as_str().unwrap_or("")), None, crate::card::address(app, &id));
+        }
+    }
     Preview { title: "nedavah".into(), about: line.into(), image: None }
 }

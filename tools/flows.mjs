@@ -57,6 +57,12 @@ const F = {
     await t.click('.tongue'); await t.until('中文', `document.documentElement.lang === 'zh-CN' && !!document.querySelector('.page h1')`, 10); await is('/a/' + R, '切回中文');
     /* 选过中文的人点开英文链接，仍是中文；没选过的看到英文 */ await t.go(`${SITE}/about?lang=en`); await t.see('关于与规则'); await is('/about', '选过中文'); const q = await open('/about?lang=en'); await q.see('About and rules'); return [t, q];
   },
+  async 个人预览图() {
+    /* 名字一改，图的地址就换；图是照现在的资料画的 */
+    const t = await open('/'), u = await signup(t, 'cardy'), see = async p => /og:image" content="([^"]*)"/.exec(await (await fetch(SITE + p)).text())[1], one = await see('/@' + u.handle), png = async x => { const r = await fetch(x), b = Buffer.from(await r.arrayBuffer()); if (r.status !== 200 || r.headers.get('content-type') !== 'image/png' || b.readUInt32BE(16) !== 1200 || b.readUInt32BE(20) !== 630) throw new Error('图不对 ' + x + ' ' + r.status); return b; }, a = await png(one); if (!/\/cards\/u-0x/.test(one)) throw new Error('不是自己的图 ' + one);
+    await t.ev(`fetch('/api/me', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + JSON.parse(localStorage.getItem('nd.token')) }, body: JSON.stringify({ name: '改过的名字' }) }).then(r => r.ok)`); const two = await see('/@' + u.handle); if (one === two) throw new Error('改了名，图的地址没变'); if (a.equals(await png(two))) throw new Error('改了名，图没变');
+    const R = scene.zik.linxia.root; for (const p of ['/a/' + R, '/a/' + R + '/works?lang=en', '/@linxia']) if (!(await see(p)).includes('/cards/a-' + R)) throw new Error(p + ' 不是创作者的图'); if (!/\/card-zh\.png$/.test(await see('/about'))) throw new Error('别的页面变了'); return [t];
+  },
   async 选判官与行会() {
     /* 登记处上的三位测试判官 */
     const R = await (await fetch('http://127.0.0.1:' + (process.env.CHAIN_PORT || 18745), { method: 'POST', headers: { 'content-type': 'application/json' }, body: J({ jsonrpc: '2.0', id: 1, method: 'eth_getLogs', params: [{ address: '0x5da2894fc5260832330305f50f948401b3c904d8', fromBlock: '0x0', toBlock: 'latest' }] }) })).json(), judges = [...new Set(R.result.filter(l => Buffer.from(l.data.slice(2), 'hex').includes('"galeed.judge/1"')).map(l => '0x' + l.topics[1].slice(26)))]; if (judges.length < 2) throw new Error('样张里没有判官');

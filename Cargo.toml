@@ -13,6 +13,8 @@ akhuzan-market = { path = "vendor/akhuzan-market" }
 zikaron = { path = "vendor/zikaron" }
 zikaron-face = { path = "vendor/zikaron-face" }
 zikaron-kit = { path = "vendor/zikaron-kit" }
+ab_glyph = "0.2"
+ab_glyph_rasterizer = "0.1"
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22"

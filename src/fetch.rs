@@ -18,6 +18,8 @@ const HOSTS: &[&str] = &[
     "soundcloud.com", "www.pixiv.net", "substack.com",
 ];
 
+const FACES: &[&str] = &["yt3.googleusercontent.com", "yt3.ggpht.com", "avatars.githubusercontent.com", "i1.sndcdn.com", "substackcdn.com"];
+
 pub struct Page {
     pub status: u16,
     pub url: Url,
@@ -86,6 +88,18 @@ impl Fetcher {
         let res = req.send().await.map_err(|e| anyhow!("{host}: {}", e.without_url()))?;
         let last = res.url().clone();
         read(res, last, cap).await
+    }
+
+    /// A face from the places platforms keep them.
+    pub async fn picture(&self, url: &Url, cap: usize) -> Result<Vec<u8>> {
+        let h = url.host_str().unwrap_or("");
+        if url.scheme() != "https" || !(FACES.contains(&h) || h.ends_with(".hdslb.com")) { bail!("{h}: no faces from there") }
+        let _slot = self.slots.acquire().await?;
+        let res = self.platform.get(url.clone()).send().await.map_err(|e| anyhow!("{h}: {}", e.without_url()))?;
+        if !res.status().is_success() { bail!("{h}: HTTP {}", res.status()) }
+        let (mut out, mut s) = (Vec::new(), res.bytes_stream());
+        while let Some(c) = s.next().await { let c = c.map_err(|e| anyhow!("{}", e.without_url()))?; if out.len() + c.len() > cap { bail!("too large") } out.extend_from_slice(&c) }
+        Ok(out)
     }
 
     pub async fn open(&self, url: &Url, cap: usize) -> Result<Page> {

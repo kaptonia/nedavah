@@ -67,4 +67,4 @@ The first time, `deploy/site/install.sh` writes `/etc/nedavah/config.toml` from 
 
 ## License
 
-[MIT](LICENSE). `vendor/` holds Zikaron's crates under their own copy of it; the licenses of the fonts and scripts in `web/vendor/` are beside them or at their heads.
+[MIT](LICENSE). `vendor/` holds Zikaron's crates under their own copy of it; the licenses of the fonts and scripts in `web/vendor/` and `src/fonts/` are beside them or at their heads.

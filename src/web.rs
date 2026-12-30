@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, arbiters, badges, chat, comments, company, grants, members, moderation, monthly, notes, projects, shop, terms, support, works, App};
+use crate::{accounts, arbiters, card, badges, chat, comments, company, grants, members, moderation, monthly, notes, projects, shop, terms, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -191,6 +191,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .nest("/api", api)
         .route("/avatars/{sha}", get(accounts::picture))
+        .route("/cards/{file}", get(card::show))
         .route("/art/{name}", get(drawn))
         .fallback(statics)
         .layer(DefaultBodyLimit::max(6 << 20))
