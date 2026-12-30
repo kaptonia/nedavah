@@ -50,5 +50,5 @@ export const title = t => { document.title = t ? t + ' · nedavah' : 'nedavah'; 
 /* 角标：未读消息与通知 */
 export const badge = { set(k, n) { if (counts[k] !== n) { counts[k] = n; chrome(); } } };
 onMe(() => { counts.notices = me.v?.unread || 0; if (!me.v) counts.chat = 0; chrome(); if (me.v) import('./talks.js').then(m => m.wake()); else import('./talks.js').then(m => m.reset()); });
-live.on('notice', d => { if (!d.instead) badge.set('notices', counts.notices + 1); }); live.on('notices-read', () => badge.set('notices', 0));
+live.on('notice', d => { if (!d.instead) badge.set('notices', counts.notices + 1); if (d.kind === 'renamed') refresh(); }); live.on('notices-read', () => badge.set('notices', 0));
 await load(); show();

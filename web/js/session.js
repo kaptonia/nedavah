@@ -1,5 +1,5 @@
 /* 登录、注册、我是谁。 */
-import { el, put, api, net, store, sheet, btn, act, errLine, clearErr, field, icon, toast, S, why, menu, closeAll, nowS, clock } from './util.js';
+import { el, put, api, net, store, sheet, btn, act, errLine, clearErr, field, icon, toast, S, why, menu, closeAll, nowS, clock, pname } from './util.js';
 import * as seal from './seal.js';
 import { live } from './live.js';
 const K = window.AMKeys;
@@ -72,10 +72,13 @@ function old(s, back) { const t = el('textarea', { class: 'ta mono', rows: 3, au
 
 /* 起名：@handle 与名字 */
 export function askHandle(then, off) { let ok = false; const s = sheet({ title: '', onclose: () => { if (!ok) off?.(); } }); handleStep(s, () => { ok = true; s.close(); then?.(); }); }
-export function handleInput(cur) {
-  const say = el('small', { class: 'state' }), h = el('input', { class: 'inp', maxlength: 21, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', value: cur || '', name: 'handle' }); let t, ok = false;
-  const look = () => { const v = h.value.trim().replace(/^@/, '').toLowerCase(); clearTimeout(t); ok = false; say.className = 'state'; if (!v || v === cur) { say.textContent = S.in.handleSub; ok = v === cur; return; } if (!/^[a-z0-9_]{3,20}$/.test(v) || !/[a-z]/.test(v)) { say.textContent = S.in.handleSub; return; } say.textContent = '…'; t = setTimeout(async () => { try { const r = await api('/handles/' + v); if (h.value.trim().replace(/^@/, '').toLowerCase() !== v) return; ok = !r.no; say.textContent = r.no ? S.in.taken : S.in.free; say.classList.add(r.no ? 'bad' : 'good'); } catch { say.textContent = ''; } }, 250); };
-  h.addEventListener('input', look); look(); return { node: el('label', { class: 'field' }, el('span', {}, S.in.handle), el('span', { class: 'at' }, h), say), value: () => h.value.trim().replace(/^@/, '').toLowerCase(), input: h };
+/* 用户名：没有核验同名平台账号的只是暂用，核验过的人可以认领 */
+export function handleInput() {
+  const cur = () => me.v?.handle || '', held = () => { const p = me.v?.handleBy; say.textContent = !cur() ? S.in.handleSub : p ? S.in.by(pname(p)) : S.in.loan; if (p) say.classList.add('good'); };
+  const say = el('small', { class: 'state' }), h = el('input', { class: 'inp', maxlength: 21, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', value: cur(), name: 'handle' }); let t, ok = false;
+  const look = () => { const v = h.value.trim().replace(/^@/, '').toLowerCase(); clearTimeout(t); ok = false; say.className = 'state'; if (!v || v === cur()) { if (v) held(); else say.textContent = S.in.handleSub; ok = v === cur(); return; } if (!/^[a-z0-9_]{3,20}$/.test(v) || !/[a-z]/.test(v)) { say.textContent = S.in.handleSub; return; } say.textContent = '…'; t = setTimeout(async () => { try { const r = await api('/handles/' + v); if (h.value.trim().replace(/^@/, '').toLowerCase() !== v) return; ok = !r.no; say.textContent = r.no === 'form' ? S.in.handleSub : r.no ? S.in.taken : r.claim ? S.in.claim(pname(r.by)) : r.by ? S.in.sure(pname(r.by)) : S.in.free; say.classList.add(r.no ? 'bad' : 'good'); } catch { say.textContent = ''; } }, 250); };
+  const could = el('div', { class: 'chips handles' }), offer = () => { const l = (me.v?.handles || []).filter(x => x !== cur()); could.hidden = !l.length; put(could, el('span', { class: 'k' }, S.in.verified), l.map(x => el('button', { type: 'button', class: 'chip still', onclick: () => { h.value = x; look(); h.focus(); } }, '@' + x))); };
+  h.addEventListener('input', look); look(); offer(); return { node: el('div', { class: 'field' }, el('label', { class: 'field' }, el('span', {}, S.in.handle), el('span', { class: 'at' }, h), say), could), again: () => { look(); offer(); }, value: () => h.value.trim().replace(/^@/, '').toLowerCase(), input: h };
 }
 function handleStep(s, go) {
   const h = handleInput(), n = el('input', { class: 'inp', maxlength: 30, autocomplete: 'off', name: 'name' });

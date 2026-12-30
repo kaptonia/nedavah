@@ -106,6 +106,13 @@ fn mine(app: &App, a: &str) -> Api<Value> {
         v["handleAt"] = json!(r.get::<_, Option<i64>>(4)?); v["supportsShown"] = json!(r.get::<_, bool>(5)?); v["created"] = json!(r.get::<_, i64>(6)?); v["home"] = json!(r.get::<_, String>(7)?); Ok(())
     }))?;
     v["unread"] = json!(app.db.run(|c| c.query_row("SELECT count(*) FROM notices WHERE account=? AND read=0", [a], |r| r.get::<_, i64>(0)))?);
+    // What bears the name out, and the other verified names that could be had.
+    let names = named(app, a);
+    let h = v["handle"].as_str().unwrap_or("").to_string();
+    v["handleBy"] = json!(names.iter().find(|n| n.0 == h).map(|n| &n.1));
+    let mut could: Vec<&String> = names.iter().map(|n| &n.0).filter(|n| **n != h).collect();
+    could.sort(); could.dedup();
+    v["handles"] = json!(could.into_iter().filter(|n| standing(app, n, Some(a)).is_ok_and(|s| s != Name::Taken)).collect::<Vec<_>>());
     v["admin"] = json!(app.cfg.admins.iter().any(|x| x == a));
     v["messages"] = json!(app.db.run(|c| c.query_row("SELECT mode FROM message_keys WHERE address=?", [a], |r| r.get::<_, String>(0)).optional())?);
     Ok(v)
@@ -127,28 +134,62 @@ pub async fn save(State(app): S, Me(a): Me, Json(q): Json<Save>) -> Api<Json<Val
 
 const KEPT: &[&str] = &["nedavah", "admin", "official", "support", "zikaron", "eravon", "galeed", "akhuzan", "help", "system", "moderator", "root", "me", "settings", "messages", "about", "rules", "null", "undefined"];
 pub fn good_handle(h: &str) -> bool { (3..=20).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && h.bytes().any(|b| b.is_ascii_lowercase()) && !KEPT.contains(&h) }
-fn why_not(app: &App, h: &str, me: Option<&str>) -> Api<Option<&'static str>> {
-    if !good_handle(h) { return Ok(Some("form")) }
-    let by: Option<String> = app.db.run(|c| c.query_row("SELECT address FROM accounts WHERE handle=?1 UNION SELECT address FROM old_handles WHERE handle=?1 AND until>?2", params![h, now()], |r| r.get(0)).optional())?;
-    Ok(by.filter(|b| Some(b.as_str()) != me).map(|_| "taken"))
+/// The name a platform account would have here. A platform that goes by numbers gives none.
+fn as_handle(h: &str) -> Option<String> { let h = h.trim_start_matches('@').to_lowercase().replace(['-', '.'], "_"); good_handle(&h).then_some(h) }
+/// The names an account may hold for good: those of the platform accounts its identity has verified.
+fn named(app: &App, a: &str) -> Vec<(String, String)> {
+    let Some(root) = identity::root_of(app, a) else { return vec![] };
+    crate::bindings::of_root(app, &root).into_iter().filter(|b| b.state == "ok" && b.platform != "web").filter_map(|b| Some((as_handle(&b.handle)?, b.platform))).collect()
 }
-pub async fn free(State(app): S, Maybe(me): Maybe, Path(h): Path<String>) -> Api<Json<Value>> { Ok(Json(json!({"no": why_not(&app, &h.to_lowercase(), me.as_deref())?}))) }
+fn borne_out(app: &App, a: &str, h: &str) -> Option<String> { named(app, a).into_iter().find(|n| n.0 == h).map(|n| n.1) }
+#[derive(PartialEq)]
+enum Name { Form, Taken, Free, /// Held for the time being by an account that has verified no such name.
+    Claim(String) }
+/// Anybody may use a free name for the time being. It is theirs once they have verified a platform
+/// account of that name, and until then somebody who has may claim it.
+fn standing(app: &App, h: &str, me: Option<&str>) -> Api<Name> {
+    if !good_handle(h) { return Ok(Name::Form) }
+    let by: Option<(String, bool)> = app.db.run(|c| c.query_row("SELECT address,suspended FROM accounts WHERE handle=?1 UNION ALL SELECT o.address,a.suspended FROM old_handles o JOIN accounts a ON a.address=o.address WHERE o.handle=?1 AND o.until>?2 LIMIT 1", params![h, now()], |r| Ok((r.get(0)?, r.get(1)?))).optional())?;
+    Ok(match by {
+        None => Name::Free,
+        Some((b, _)) if Some(b.as_str()) == me => Name::Free,
+        Some((b, off)) => if me.is_some_and(|m| borne_out(app, m, h).is_some()) && (off || borne_out(app, &b, h).is_none()) { Name::Claim(b) } else { Name::Taken },
+    })
+}
+pub async fn free(State(app): S, Maybe(me): Maybe, Path(h): Path<String>) -> Api<Json<Value>> {
+    let h = h.to_lowercase();
+    let s = standing(&app, &h, me.as_deref())?;
+    let no = match s { Name::Form => Some("form"), Name::Taken => Some("taken"), _ => None };
+    Ok(Json(json!({"no": no, "claim": matches!(s, Name::Claim(_)), "by": me.as_deref().and_then(|m| borne_out(&app, m, &h))})))
+}
 #[derive(Deserialize)]
 pub struct Handle { handle: String }
-/// Changing is allowed once a week. The old name stays with its owner for ninety days, so that
-/// nobody can step into it.
+/// Changing is allowed once a week, and at any time to a name one has verified. The old name stays
+/// with its owner for ninety days, so that nobody can step into it but somebody who may claim it.
 pub async fn handle(State(app): S, Me(a): Me, Json(q): Json<Handle>) -> Api<Json<Value>> {
     let h = q.handle.trim().trim_start_matches('@').to_lowercase();
-    match why_not(&app, &h, Some(&a))? { Some("form") => return Err(err::form("handle")), Some(_) => return Err(err::taken("handle")), None => {} }
-    app.db.tx(|c| -> Api<()> {
+    let from = match standing(&app, &h, Some(&a))? { Name::Form => return Err(err::form("handle")), Name::Taken => return Err(err::taken("handle")), Name::Free => None, Name::Claim(b) => Some(b) };
+    let sure = borne_out(&app, &a, &h).is_some();
+    let moved = app.db.tx(|c| -> Api<Option<String>> {
         let (old, at): (Option<String>, Option<i64>) = c.query_row("SELECT handle,handle_at FROM accounts WHERE address=?", [&a], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        if old.as_deref() == Some(&h) { return Ok(()) }
-        if old.is_some() && at.is_some_and(|t| now() - t < 7 * 86400) { return Err(err::coded(409, "E_WAIT")) }
+        if old.as_deref() == Some(&h) { return Ok(None) }
+        if !sure && old.is_some() && at.is_some_and(|t| now() - t < 7 * 86400) { return Err(err::coded(409, "E_WAIT")) }
+        // Whoever had it goes on under a name close to it, and may choose another at once.
+        let mut moved = None;
+        if let Some(b) = &from {
+            for _ in 0..8 {
+                let n = format!("{}_{}", &h[..h.len().min(15)], crypto::hex_encode(&crypto::random::<2>()?));
+                if c.query_row("SELECT 1 FROM accounts WHERE handle=?1 UNION SELECT 1 FROM old_handles WHERE handle=?1", [&n], |_| Ok(())).optional()?.is_some() { continue }
+                if c.execute("UPDATE accounts SET handle=?, handle_at=NULL WHERE address=? AND handle=?", params![n, b, h])? == 1 { moved = Some(n) }
+                break;
+            }
+        }
         if let Some(o) = &old { c.execute("INSERT OR REPLACE INTO old_handles VALUES(?,?,?)", params![o, a, now() + 90 * 86400])?; }
         c.execute("DELETE FROM old_handles WHERE handle=?", [&h])?;
         c.execute("UPDATE accounts SET handle=?, handle_at=? WHERE address=?", params![h, now(), a]).map_err(|_| err::taken("handle"))?;
-        Ok(())
+        Ok(moved)
     })?;
+    if let (Some(b), Some(n)) = (from, moved) { notice(&app, &b, "renamed", json!({"was": h, "now": n})) }
     Ok(Json(mine(&app, &a)?))
 }
 
