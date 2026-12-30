@@ -15,6 +15,7 @@ use anyhow::{anyhow, Result};
 use axum::extract::{Path, State};
 use axum::Json;
 use base64::Engine;
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -92,11 +93,13 @@ async fn anchors(app: &App, heads: &[u64], senders: &BTreeSet<String>, ids: &BTr
         regs.sort();
         basis.push(json!({"chainId": c.cfg.id, "fromBlock": c.cfg.registry_from, "toBlock": heads[i], "registries": regs, "senders": senders}));
         let f = json!({"address": regs, "topics": [ANCHORED, senders.iter().map(|s| topic(s)).collect::<Vec<_>>(), ids]});
-        for l in c.logs.logs(&c.rpc, &f, c.cfg.registry_from, heads[i]).await? {
+        let ls = c.logs.logs(&c.rpc, &f, c.cfg.registry_from, heads[i]).await?;
+        let found: Vec<Option<identity::Anchor>> = stream::iter(ls).map(|l| async move {
             let t: Vec<&str> = l["topics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            if t.len() != 3 || l["data"].as_str().is_some_and(|d| d != "0x") { continue }
-            if let Some(a) = identity::anchor(app, i, &l, &addr(t[1]), &t[2].to_lowercase()).await? { out.push(json!({"chainId": c.cfg.id, "blockNumber": a.block, "blockTimestamp": a.time, "tx": a.tx, "sender": a.sender, "hash": a.hash, "verdict": a.verdict})) }
-        }
+            if t.len() != 3 || l["data"].as_str().is_some_and(|d| d != "0x") { return Ok(None) }
+            identity::anchor(app, i, &l, &addr(t[1]), &t[2].to_lowercase()).await
+        }).buffered(6).try_collect().await?;
+        for a in found.into_iter().flatten() { out.push(json!({"chainId": c.cfg.id, "blockNumber": a.block, "blockTimestamp": a.time, "tx": a.tx, "sender": a.sender, "hash": a.hash, "verdict": a.verdict})) }
     }
     Ok((out, basis))
 }
@@ -385,6 +388,8 @@ pub async fn look(State(app): S, Me(a): Me, Json(r): Json<Look>) -> Api<Json<Val
     let root = identity::root_of(&app, &a).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR"))?;
     let (v, _) = own_only(&app, &root, found(many(&r.files)?)?).await?;
     let own = identity::ledgers(&app, &root);
+    let mut v = ordered(v, |x| (own.get(&x.by).cloned().flatten().map(|l| l.1).unwrap_or_default(), x.seq as i64, None));
+    v.reverse();
     Ok(Json(json!({"most": VERSIONS, "records": v.iter().map(|x| json!({"entry": x.id, "seq": x.seq, "content": x.content, "note": x.note, "ledger": own.get(&x.by).cloned().flatten().map(|l| l.0)})).collect::<Vec<_>>()})))
 }
 #[derive(Deserialize)]
@@ -412,8 +417,9 @@ pub async fn add_records(State(app): S, Me(a): Me, Path(w): Path<String>, Json(r
         if n > VERSIONS as i64 { return Err(err::coded(409, "E_RECORDS_FULL")) }
         Ok(())
     })?;
-    // A few are read from the chain while the author waits; many go on by themselves.
-    if v.len() <= 3 { record_again(&app, &w).await } else { let (x, y) = (app.clone(), w.clone()); tokio::spawn(async move { record_again(&x, &y).await }); }
+    // They are read from the chain while the author waits; what takes longer goes on by itself.
+    let (x, y) = (app.clone(), w.clone());
+    let _ = tokio::time::timeout(Duration::from_secs(8), tokio::spawn(async move { record_again(&x, &y).await })).await;
     after(&app, &w);
     Ok(Json(json!({"records": records_brief(&app, &w)})))
 }
@@ -427,25 +433,43 @@ async fn record_again(app: &App, w: &str) {
     let ids: BTreeSet<String> = v.iter().map(|x| x.0.clone()).collect();
     let got = async { let h = heads(app).await?; anchors(app, &h, &keys, &ids).await }.await;
     let mut changed = false;
+    let mut told = vec![];
     for (id, mut f, was) in v {
         let (st, time) = match &got {
             Ok((an, _)) => match an.iter().filter(|a| a["verdict"] == "counted" && a["hash"] == id.as_str()).min_by_key(|a| a["blockTimestamp"].as_i64()) { Some(a) => { f["tx"] = a["tx"].clone(); f["chain"] = a["chainId"].clone(); ("ok", a["blockTimestamp"].as_i64()) } None => ("waiting", None) },
             Err(_) => ("unknown", None),
         };
         changed |= was != st;
-        let _ = app.db.run(|c| c.execute("UPDATE records SET state=?, facts=?, time=?, checked_at=? WHERE work=? AND entry=?", params![st, f.to_string(), time, now(), w, id]));
+        told.push((id, st, f.to_string(), time));
     }
+    // All at once: a page never sees half of them.
+    let _ = app.db.tx(|c| -> rusqlite::Result<()> { for (id, st, f, time) in &told { c.execute("UPDATE records SET state=?, facts=?, time=?, checked_at=? WHERE work=? AND entry=?", params![st, f, time, now(), w, id])?; } Ok(()) });
     if changed { said(app, w, None) }
 }
-/// Oldest first: by the moment on the chain, within one moment by the place in the ledger. What is
-/// not on the chain yet comes last. A record counts only while its owner is still the verified author.
-const ORDER: &str = "ORDER BY time IS NULL, time, seq, at, entry";
+/// Oldest first. Within one ledger the entries' own numbers say which came first, and they are
+/// known before the chain has been asked, so the order stays when the answer comes. Between two
+/// ledgers the moments on the chain decide, as far as they are known. `x`: ledger, number, moment.
+fn ordered<T>(mut v: Vec<T>, x: impl Fn(&T) -> (String, i64, Option<i64>)) -> Vec<T> {
+    v.sort_by_key(|r| { let k = x(r); (k.0, k.1) });
+    let mut at: Vec<i64> = vec![];
+    for i in 0..v.len() {
+        let (l, _, t) = x(&v[i]);
+        let before = (i > 0 && x(&v[i - 1]).0 == l).then(|| at[i - 1]);
+        let next = v[i..].iter().map(&x).take_while(|y| y.0 == l).find_map(|y| y.2);
+        at.push(t.or(before).or(next).unwrap_or(i64::MAX).max(before.unwrap_or(i64::MIN)));
+    }
+    let mut v: Vec<(i64, T)> = at.into_iter().zip(v).collect();
+    v.sort_by_key(|y| y.0);
+    v.into_iter().map(|y| y.1).collect()
+}
 fn rows(app: &App, w: &str) -> Vec<Value> {
     let Some(root) = works::author_of(app, w) else { return vec![] };
     let own = identity::ledgers(app, &root);
-    app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? {ORDER}"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"], "by": f["by"]})) })?.collect(); r }).unwrap_or_default()
+    let v = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT entry,seq,content,label,state,facts,time FROM records WHERE work=? AND root=? ORDER BY at, entry"))?; let r: rusqlite::Result<Vec<Value>> = s.query_map([w, &root], |r| { let f: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(); let l: String = r.get(3)?; Ok(json!({"entry": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "content": r.get::<_, String>(2)?, "label": if l.is_empty() { f["note"].clone() } else { json!(l) }, "state": r.get::<_, String>(4)?, "whole": f["whole"], "at": r.get::<_, Option<i64>>(6)?, "tx": f["tx"], "chain": f["chain"], "by": f["by"]})) })?.collect(); r }).unwrap_or_default()
         // A record in the ledger of an address the identity has let go of is no longer the author's.
-        .into_iter().filter_map(|mut x| { let l = match x["by"].as_str() { None => None, Some(k) => own.get(k)?.clone() }; x["ledger"] = l.map_or(Value::Null, |(r, a)| json!({"role": r, "address": a})); Some(x) }).enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
+        .into_iter().filter_map(|mut x| { let l = match x["by"].as_str() { None => None, Some(k) => own.get(k)?.clone() }; x["ledger"] = l.map_or(Value::Null, |(r, a)| json!({"role": r, "address": a})); Some(x) }).collect::<Vec<_>>();
+    // A record counts only while its owner is still the verified author.
+    ordered(v, |x| (x["ledger"]["address"].as_str().unwrap_or("").to_string(), x["seq"].as_i64().unwrap_or(0), x["at"].as_i64())).into_iter().enumerate().map(|(i, mut x): (usize, Value)| { x["n"] = json!(i + 1); x }).collect()
 }
 /// How many there are, how many are borne out by the chain, and the latest of them.
 pub fn records_brief(app: &App, w: &str) -> Value {
@@ -488,6 +512,14 @@ mod tests {
     use super::*;
     fn h(issuer: &str, grantee: &str) -> Hop { Hop { issuer: issuer.into(), grantee: grantee.into(), work: "w".into(), stand: "ok".into(), from: Some(100), to: Some(10_000_000), ..Default::default() } }
     fn o() -> Origin { Origin::Author(vec!["a".into(), "a2".into()], vec!["v".into(), "w".into()]) }
+    #[test]
+    fn records_keep_their_order_when_the_chain_answers() {
+        let o = |v: &[(&str, i64, Option<i64>)]| ordered(v.to_vec(), |x| (x.0.to_string(), x.1, x.2)).iter().map(|x| format!("{}{}", x.0, x.1)).collect::<Vec<_>>().join(" ");
+        assert_eq!(o(&[("a", 9, None), ("a", 5, None), ("a", 12, None)]), "a5 a9 a12");
+        assert_eq!(o(&[("a", 9, Some(900)), ("a", 5, None), ("a", 12, None)]), "a5 a9 a12");
+        assert_eq!(o(&[("a", 9, Some(500)), ("a", 5, Some(700)), ("a", 12, Some(800))]), "a5 a9 a12");
+        assert_eq!(o(&[("a", 1, Some(100)), ("a", 2, Some(300)), ("b", 1, Some(200)), ("b", 2, None)]), "a1 b1 b2 a2");
+    }
     #[test]
     fn states() {
         let v = vec![h("a", "b"), h("b", "c")];
