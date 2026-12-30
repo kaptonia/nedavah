@@ -4,7 +4,7 @@ Creators add their own works; readers support them directly.
 
 Works stay where they were published. This site keeps links, what creators write beside them, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
 
-A prototype. The site is not open yet and runs on a test chain. The monthly contract is on Ethereum mainnet at [`0x092581F8413CA5f6A866816b0F8Aea62C99CA902`](https://etherscan.io/address/0x092581F8413CA5f6A866816b0F8Aea62C99CA902), and for trials on Sepolia at [`0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3`](https://sepolia.etherscan.io/address/0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3). It has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
+The site is at [nedavah.xyz](https://nedavah.xyz). The monthly contract is on Ethereum mainnet at [`0x092581F8413CA5f6A866816b0F8Aea62C99CA902`](https://etherscan.io/address/0x092581F8413CA5f6A866816b0F8Aea62C99CA902), and for trials on Sepolia at [`0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3`](https://sepolia.etherscan.io/address/0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3). It has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
 
 ## Run the sample
 
@@ -54,7 +54,16 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
-For now everything is on Ethereum mainnet, except the shops, which may also be on OP Mainnet and Base. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. What companies can do is built but not shown until Chelek is released: `companies = true` shows it. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+For now everything is on Ethereum mainnet, except the shops, which may also be on OP Mainnet and Base. It holds no key and sends no transaction. What companies can do is built but not shown until Chelek is released: `companies = true` shows it.
+
+## Run a site of your own
+
+```
+sh tools/kernel.sh && cargo build --release
+sudo sh deploy/site/install.sh target/release/nedavah
+```
+
+The first time, `deploy/site/install.sh` writes `/etc/nedavah/config.toml` from `config.example.toml` with a new secret: fill in `origin`, `admins` and the default guild there, then `systemctl enable --now nedavah`. `src/config.rs` names every field; `sample`, `stand_in`, `control` and `ahead` stay out of it. It listens on this machine only, so put a reverse proxy or a tunnel in front and name the header that carries the visitor's address. An encrypted backup is made every day in `/var/backups/nedavah`; keep a copy of the backup key and the configuration elsewhere. Running it again upgrades: a backup first, then the program and the pages.
 
 ## License
 

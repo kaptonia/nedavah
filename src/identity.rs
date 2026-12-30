@@ -3,6 +3,7 @@
 //! What an identity says of itself (which accounts and addresses are its own) is a table that
 //! the frozen law code computes; this file only fetches the chain facts it needs. The other
 //! half, the marker on the platform's page, is read by `bindings`.
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use crate::db::now;
 use crate::resolve::canonical;
 use crate::App;
@@ -94,10 +95,14 @@ pub async fn read(app: &App, root: &str) -> Result<(Value, i64)> {
         let c = &app.chains[s.chain];
         if s.to < c.cfg.registry_from { continue }
         let who: Vec<String> = keys.iter().map(|k| topic(k)).collect();
-        for l in c.logs.logs(&c.rpc, &json!({"address": [c.cfg.registry, c.cfg.revocation], "topics": [ANCHORED, who]}), c.cfg.registry_from, s.to).await? {
+        let ls = c.logs.logs(&c.rpc, &json!({"address": [c.cfg.registry, c.cfg.revocation], "topics": [ANCHORED, who]}), c.cfg.registry_from, s.to).await?;
+        // Several at once: an identity may have hundreds of anchors, each of four questions.
+        let found: Vec<Option<Anchor>> = stream::iter(ls).map(|l| async move {
             let t: Vec<&str> = l["topics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            if t.len() != 3 || l["data"].as_str().is_some_and(|d| d != "0x") { continue }
-            let Some(a) = anchor(app, s.chain, &l, &addr(t[1]), &t[2].to_lowercase()).await? else { continue };
+            if t.len() != 3 || l["data"].as_str().is_some_and(|d| d != "0x") { return Ok(None) }
+            anchor(app, s.chain, &l, &addr(t[1]), &t[2].to_lowercase()).await
+        }).buffered(6).try_collect().await?;
+        for a in found.into_iter().flatten() {
             anchors.push(json!({"chainId": c.cfg.id, "blockNumber": a.block, "blockTimestamp": a.time, "tx": a.tx, "sender": a.sender, "hash": a.hash, "verdict": a.verdict}));
             if let Some(e) = a.entry { pile.push(format!("0x{}", hex_encode(&e))) }
         }
@@ -149,7 +154,7 @@ pub async fn anchor(app: &App, i: usize, l: &Value, sender: &str, hash: &str) ->
     let want = hex_decode(&hash[2..]).unwrap_or_default();
     let named = (0..).map(|n| n * 32).take_while(|o| o + 32 <= data.len()).any(|o| data[o..o + 32] == want[..]) || (0..).map(|n| 4 + n * 32).take_while(|o| o + 32 <= data.len()).any(|o| data[o..o + 32] == want[..]);
     if from != sender || !named { return Ok(None) }
-    let (before, at) = (c.rpc.code_at(&from, Some(block.saturating_sub(1))).await, c.rpc.code_at(&from, Some(block)).await);
+    let (before, at) = tokio::join!(c.rpc.code_at(&from, Some(block.saturating_sub(1))), c.rpc.code_at(&from, Some(block)));
     let verdict = match (&before, &at) { (Ok(a), Ok(b)) if a.is_empty() && b.is_empty() => "counted", (Ok(a), _) if !a.is_empty() => "VOID", (_, Ok(b)) if !b.is_empty() => "VOID", _ => "UNPROVEN" };
     let entry = (data.len() > 36 && data[..4] == zikaron_face::ANCHOR_SELECTOR && sha256(&data[36..])[..] == data[4..36]).then(|| data[36..].to_vec());
     let time = time_of(app, i, block).await?;

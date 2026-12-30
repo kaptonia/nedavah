@@ -1,0 +1,45 @@
+#!/bin/sh
+# One encrypted backup of everything the site keeps: both databases, copied whole while the site
+# runs, with the files and pictures beside them. The newest fourteen stay.
+#
+#   sudo nedavah-backup                       make one
+#   sudo nedavah-backup open FILE DIRECTORY   open one into an empty directory, and check it
+#
+# The key is /etc/nedavah/backup.key. It is in no backup, and neither is the configuration with the
+# server's secret: keep a copy of both somewhere else.
+set -eu
+umask 077
+DATA=/var/lib/nedavah KEY=/etc/nedavah/backup.key OUT=/var/backups/nedavah
+enc() { openssl enc -aes-256-ctr -pbkdf2 -iter 200000 -pass "file:$KEY" "$@"; }
+seal() { python3 -I -c 'import hashlib, hmac, sys; print(hmac.new(b"seal" + open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), hashlib.sha256).hexdigest())' "$KEY" "$1"; }
+check() { python3 -I - "$1" <<'P'
+import sqlite3, sys, pathlib
+for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.db")):
+    c = sqlite3.connect(p); r = c.execute("PRAGMA integrity_check").fetchone()[0]; c.close()
+    if r != "ok": sys.exit(f"{p.name}: {r}")
+P
+}
+if [ "${1:-}" = open ]; then
+  [ "$(seal "$2")" = "$(cut -c1-64 "$2.mac")" ] || { echo "$2: not a backup made with this key" >&2; exit 1; }
+  mkdir -p "$3"; [ -z "$(ls -A "$3")" ] || { echo "$3 is not empty" >&2; exit 1; }
+  enc -d -in "$2" | tar -xz -C "$3"; check "$3"; echo "opened into $3, databases sound"; exit 0
+fi
+mkdir -p "$OUT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+python3 -I - "$DATA" "$T" <<'P'
+import sqlite3, shutil, sys, pathlib
+src, dst = map(pathlib.Path, sys.argv[1:])
+for p in sorted(src.rglob("*")):
+    q = dst / p.relative_to(src)
+    if p.is_dir(): q.mkdir(parents=True, exist_ok=True)
+    elif p.name.endswith((".db-wal", ".db-shm")): pass
+    elif p.suffix == ".db":
+        a = sqlite3.connect(f"file:{p}?mode=ro", uri=True); b = sqlite3.connect(q); a.backup(b); b.close(); a.close()
+    else:
+        try: shutil.copyfile(p, q)
+        except FileNotFoundError: pass
+P
+check "$T"
+F="$OUT/nedavah-$(date -u +%Y%m%d-%H%M%S).bak"
+tar -cz -C "$T" . | enc -out "$F.part"; mv "$F.part" "$F"; seal "$F" > "$F.mac"
+ls -1 "$OUT"/nedavah-*.bak | sort -r | tail -n +15 | while read -r f; do rm -f "$f" "$f.mac"; done
+echo "$F $(stat -c %s "$F")"

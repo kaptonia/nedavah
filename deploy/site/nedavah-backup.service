@@ -1,0 +1,9 @@
+[Unit]
+Description=nedavah: an encrypted backup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nedavah-backup
+UMask=0077
+Nice=10
+PrivateTmp=true

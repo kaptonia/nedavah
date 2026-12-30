@@ -21,7 +21,8 @@ fee_bps = 500
 id = 1
 name = "以太坊主网"
 name_en = "Ethereum"
-rpc = ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"]
+# Reading an identity asks what stood at blocks long past: some of these must answer for old state.
+rpc = ["https://ethereum-rpc.publicnode.com", "https://eth-mainnet.public.blastapi.io", "https://ethereum-public.nodies.app", "https://rpc.mevblocker.io"]
 logs = ["https://logs.galeed.xyz/mainnet"]
 browser_rpc = ["https://ethereum-rpc.publicnode.com"]
 explorer = "https://etherscan.io"
