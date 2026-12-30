@@ -117,6 +117,8 @@ export function rich(t) {
 /* ---------- 人 */
 export const PLATFORM = { youtube: 'YouTube', x: 'X', github: 'GitHub', bilibili: 'Bilibili', substack: 'Substack', soundcloud: 'SoundCloud', pixiv: 'Pixiv', web: S.site, telegram: 'Telegram', wechat: S.wechat };
 export const pname = p => PLATFORM[p] || p;
+/* 账号的主页。X 与网站的依据是一条帖子、一个文件，不是主页 */
+export const homeAt = b => b.platform === 'x' ? 'https://x.com/' + b.handle : b.platform === 'web' ? `https://${b.handle}/` : b.evidence;
 export const handleOf = b => b.platform === 'web' ? b.handle : /^UC|^\d+$/.test(b.handle) ? (b.display || b.handle) : '@' + b.handle;
 export function avatar(p, size = 40) {
   const name = String(p?.name || p?.handle || (p?.address || p?.root || '').replace(/^0x/, '') || '?'), src = p?.avatar ? (p.avatar.startsWith('http') || p.avatar.startsWith('/') ? p.avatar : '/avatars/' + p.avatar + '.jpg') : null, key = p?.address || p?.root || name, h = [...key].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 6;
