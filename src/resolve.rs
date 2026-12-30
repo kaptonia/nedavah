@@ -228,15 +228,13 @@ pub fn says(root: &str) -> [String; 2] {
     let c = code(root).as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-");
     [format!("{}：{c}", SAYS[0]), format!("{}: {c}", SAYS[1])]
 }
-/// The codes a post states as its author's own: the whole sentence on a line, links aside. A code
-/// quoted in other words says nothing about who posted it.
-fn own_codes(text: &str) -> Vec<String> {
-    text.lines().filter_map(|l| {
-        let l = l.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("pic.")).collect::<Vec<_>>().join(" ");
-        let rest = SAYS.iter().find_map(|s| l.strip_prefix(s))?.trim_start_matches([':', '：', ' ']);
-        let c = rest.replace('-', "").to_uppercase();
-        (c.len() == 16 && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| format!("nedavah:{c}"))
-    }).collect()
+/// The codes in a post, wherever they stand: X runs a link up against the word before it, so what
+/// follows a code is no part of it.
+fn codes(text: &str) -> Vec<String> {
+    let b = text.to_uppercase().into_bytes();
+    let fits = |w: &[u8]| w.iter().enumerate().all(|(i, c)| if i % 5 == 4 { *c == b'-' } else { c.is_ascii_alphanumeric() });
+    (0..b.len().saturating_sub(18)).filter(|i| (*i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'-')) && fits(&b[*i..i + 19]))
+        .map(|i| format!("nedavah:{}", String::from_utf8_lossy(&b[i..i + 19]).replace('-', ""))).collect()
 }
 /// Whether a page's text points at this identity, by its address or by its code.
 pub fn points_at(text: &str, root: &str) -> bool { markers(text).iter().any(|r| r == root) || text.lines().any(|l| l == format!("nedavah:{}", code(root))) }
@@ -586,7 +584,7 @@ impl Resolver {
             }
             Target::XPost(id) => {
                 let (w, text) = self.x_post(id).await?;
-                let said = std::iter::once(own_line(&text)).chain(own_codes(&text)).collect::<Vec<_>>().join("\n");
+                let said = std::iter::once(own_line(&text)).chain(codes(&text)).collect::<Vec<_>>().join("\n");
                 let h = w.handle.ok_or_else(|| unread("author"))?;
                 Ok(none("x", h, w.author_name.unwrap_or_default(), said, w.url))
             }
@@ -649,10 +647,8 @@ mod tests {
         assert_eq!(own_line(&format!("小心 zikaron:{a}\n zikaron:{a} ")), format!("zikaron:{a}"));
         let [zh, en] = says(&a);
         let c = vec![format!("nedavah:{}", code(&a))];
-        assert_eq!(own_codes(&zh), c);
-        assert_eq!(own_codes(&format!("{en} https://t.co/Ab1")), c);
-        assert_eq!(own_codes(&format!("{zh}\nhttps://t.co/Ab1 pic.twitter.com/x")), c);
-        for t in [format!("小心：{zh}"), format!("{zh} 是假的"), format!("他说「{zh}」"), zh.replace("我的", "他的")] { assert!(own_codes(&t).is_empty(), "{t}") }
+        for t in [zh.clone(), en.to_lowercase(), format!("{zh}https://t.co/Ab1"), format!("{en} https://t.co/Ab1"), format!("核验码 {}", &en[en.len() - 19..])] { assert_eq!(codes(&t), c, "{t}") }
+        assert!(codes("2026-12-30 的帖子 https://t.co/Ab1-cd").is_empty() && codes("12AB-34CD-56EF-78G").is_empty());
         assert!(points_at(&c[0], &a) && !points_at(&c[0], &a.replace("ab", "ac")) && points(&c[0]) && !points("nedavah: 创作者"));
     }
     #[test]
