@@ -34,13 +34,16 @@ fn document(l: &Value) -> Option<Value> {
     let n = u32::from_be_bytes(b.get(60..64)?.try_into().ok()?) as usize;
     serde_json::from_slice(b.get(64..64usize.checked_add(n)?)?).ok()
 }
+/// The block the registry stands from on a chain. Judges were on it before the Eravon contracts of
+/// today were laid, so reading from those would miss them.
+fn since(chain: u64, shops: u64) -> u64 { match chain { 1 => 26_496_122, 10 => 160_086_536, 8453 => 70_877_419, _ => shops } }
 /// Reads what an address has published on every chain shops may be on, and keeps it.
 pub async fn look(app: &App, address: &str) -> Result<Vec<(String, String)>> {
     let http = http_client(std::time::Duration::from_secs(12))?;
     let mut out: Vec<(&'static str, String, bool)> = vec![];
     for c in app.shop.chains() {
         let (rpc, logs) = (Rpc::new(http.clone(), c.rpc.clone()), Rpc::new(http.clone(), c.logs.clone()));
-        let ls = logs.logs(&rpc, &json!({"address": consts::REGISTRY, "topics": [null, identity::topic(address)]}), c.logic_from.min(c.board_from), rpc.block_number().await?).await?;
+        let ls = logs.logs(&rpc, &json!({"address": consts::REGISTRY, "topics": [null, identity::topic(address)]}), since(c.id, c.logic_from.min(c.board_from)), rpc.block_number().await?).await?;
         for (kind, name, own) in ls.iter().filter_map(document).filter_map(|d| says(&d)) {
             match out.iter_mut().find(|x| x.0 == kind) {
                 None => out.push((kind, name, own)),
