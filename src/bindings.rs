@@ -2,7 +2,7 @@
 //! and the account's public page names the identity. Only when both are read is it verified.
 use crate::db::now;
 use crate::identity::{self, Author};
-use crate::resolve::{markers, Miss, Profile};
+use crate::resolve::{markers, points, points_at, Miss, Profile};
 use crate::App;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -59,9 +59,8 @@ fn judge(app: &App, a: &Author, p: &Profile) -> Option<Binding> {
     let names: Vec<&str> = std::iter::once(p.handle.as_str()).chain(p.also.iter().map(String::as_str)).collect();
     let said = a.accounts.iter().find(|x| x.platform == p.platform && names.contains(&x.handle.as_str()))?;
     let old = one(app, &a.root, p.platform, &said.handle);
-    let found = markers(&p.text);
     let same = match (old.as_ref().and_then(|o| o.stable.as_ref()), &p.stable_id) { (Some(x), Some(y)) => x == y, _ => true };
-    let state = if !same { "moved" } else if found.contains(&a.root) { "ok" } else if found.is_empty() { "gone" } else { "other" };
+    let state = if !same { "moved" } else if points_at(&p.text, &a.root) { "ok" } else if !points(&p.text) { "gone" } else { "other" };
     let t = now();
     let r = app.db.run(|c| c.execute("INSERT INTO bindings(root,platform,handle,state,stable_id,display,avatar,evidence,checked_at,ok_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CASE WHEN ?4='ok' THEN ?9 END)
         ON CONFLICT(root,platform,handle) DO UPDATE SET state=?4, stable_id=CASE WHEN ?4='ok' THEN ?5 ELSE stable_id END, display=?6, avatar=?7, evidence=?8, checked_at=?9, unread_at=NULL, ok_at=CASE WHEN ?4='ok' THEN ?9 ELSE ok_at END",
@@ -85,8 +84,9 @@ pub fn tell_works(app: &App, root: &str) {
 pub struct Outcome { pub root: Option<String>, pub binding: Option<Binding>, pub profile: Profile, pub said_on_chain: bool }
 
 /// Someone points at a page: find the marker on it, read that identity, compare.
-pub async fn from_page(app: &Arc<App>, p: Profile) -> anyhow::Result<Outcome> {
-    let found = markers(&p.text);
+pub async fn from_page(app: &Arc<App>, p: Profile, root: &str) -> anyhow::Result<Outcome> {
+    let mut found = markers(&p.text);
+    if points_at(&p.text, root) && !found.iter().any(|r| r == root) { found.insert(0, root.to_string()) }
     let mut out = Outcome { root: found.first().cloned(), binding: None, said_on_chain: false, profile: p };
     for r in found.iter().take(3) {
         let a = identity::at_most(app, r, 10).await?;

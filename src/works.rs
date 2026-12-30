@@ -339,10 +339,10 @@ pub async fn check(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Pa
         if matches!(t, resolve::Target::XProfile(_)) { return Err(err::coded(422, "E_X_POST")) }
         let t = match t { resolve::Target::YoutubeVideo(_) | resolve::Target::BiliVideo(_) | resolve::Target::GithubRepo(..) => return Err(err::coded(422, "E_PROFILE")), t => t };
         let p = match app.resolver.profile_of(&t).await { Ok(p) => p, Err(Miss::Gone) => return Err(err::coded(404, "E_GONE")), Err(_) => return Err(err::unread("page")) };
-        let found = resolve::markers(&p.text);
+        let (named, any) = (resolve::points_at(&p.text, &root), resolve::points(&p.text));
         let (pf, h) = (p.platform, p.handle.clone());
-        let o = bindings::from_page(&app, p).await.map_err(|e| err::unread(e.to_string()))?;
-        said = json!({"platform": pf, "handle": h, "marker": found.contains(&root), "other": found.iter().find(|r| **r != root), "onChain": o.said_on_chain && o.root.as_deref() == Some(&root)});
+        let o = bindings::from_page(&app, p, &root).await.map_err(|e| err::unread(e.to_string()))?;
+        said = json!({"platform": pf, "handle": h, "marker": named, "other": any && !named, "onChain": o.said_on_chain && o.root.as_deref() == Some(&root)});
     } else { bindings::check_all(&app, &root, true).await }
     Ok(Json(json!({"author": author_json(&app, &root), "said": said})))
 }
@@ -380,7 +380,7 @@ pub fn preview(app: &App, path: &str, zh: bool) -> Preview {
         let cover = crate::projects::brief_of(app, &p.id).and_then(|b| pic(&b["cover"]));
         return say(p.title.clone(), identity::kept(app, &p.root).and_then(|a| a.0.name), cover);
     }
-    if let Some((a, _, _)) = path.strip_prefix("a/").or_else(|| path.strip_prefix("me/")).filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return say(n, None, None) } }
+    if let Some((a, _, _)) = path.strip_prefix("a/").filter(|r| bindings::joined(app, r)).and_then(|r| identity::kept(app, r)) { if let Some(n) = a.name { return say(n, None, None) } }
     if let Some(h) = path.strip_prefix('@') { if let Some(a) = accounts::find(app, h) { let c = card(app, &a); return say(format!("{} (@{h})", c["name"].as_str().unwrap_or("")), None, None) } }
     Preview { title: "nedavah".into(), about: line.into(), image: None }
 }

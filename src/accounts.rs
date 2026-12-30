@@ -302,5 +302,5 @@ pub async fn identity(State(app): S, Me(a): Me, Json(q): Json<Root>) -> Api<Json
     let au = identity::refresh(&app, &r).await.map_err(|e| err::unread(e.to_string()))?;
     let app2: Arc<App> = app.clone(); let r2 = r.clone();
     tokio::spawn(async move { crate::bindings::check_all(&app2, &r2, false).await });
-    Ok(Json(json!({"root": r, "sign": sign, "exists": au.since.is_some(), "mine": au.here.contains(&a), "author": crate::works::author_json(&app, &r)})))
+    Ok(Json(json!({"root": r, "sign": sign, "post": crate::resolve::says(&r), "exists": au.since.is_some(), "mine": au.here.contains(&a), "author": crate::works::author_json(&app, &r)})))
 }

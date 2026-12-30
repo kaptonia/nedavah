@@ -215,19 +215,33 @@ fn own_line(text: &str) -> String {
     text.lines().map(str::trim).filter(|l| l.to_lowercase().starts_with("zikaron:0x") && l.len() == 50).collect::<Vec<_>>().join("\n")
 }
 
-/// The links that have a line of the post to themselves, for the same reason.
-fn own_links(html: &str) -> Vec<Url> {
-    let h = html.replace("<br/>", "<br>").replace("<br />", "<br>").replace('\n', "<br>");
-    h.split("<br>").filter(|l| l.matches("<a ").count() == 1 && l.trim().starts_with("<a ") && l.trim().ends_with("</a>"))
-        .filter_map(|l| l.split_once("href=\"").and_then(|x| x.1.split('"').next()).and_then(|u| Url::parse(&entities(u)).ok())).take(3).collect()
+/// What a post says to show whose the account is. X takes a bare address for a coin and rewrites
+/// every link, so the identity stands in it as sixteen letters and digits worked out from it.
+const SAYS: [&str; 2] = ["我的 nedavah 创作者身份", "My creator identity on nedavah"];
+pub fn code(root: &str) -> String {
+    let h = akhuzan_market::crypto::sha256(format!("nedavah.post/1\n{root}").as_bytes());
+    let n = h[..10].iter().fold(0u128, |n, b| n << 8 | u128::from(*b));
+    (0..16).rev().map(|i| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(n >> (5 * i) & 31) as usize] as char).collect()
 }
-/// The identity named by a link that is made for saying “this account is mine” and shared for
-/// nothing else: ORIGIN/me/0x… . A link to someone's page here says nothing about who posted it.
-fn claims(origin: &str, u: &Url) -> Option<String> {
-    if Url::parse(origin).ok()?.origin() != u.origin() { return None }
-    let r = u.path().strip_prefix("/me/")?.trim_end_matches('/').to_lowercase();
-    crate::identity::is_root(&r).then_some(r)
+/// The line to post, in Chinese and in English.
+pub fn says(root: &str) -> [String; 2] {
+    let c = code(root).as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-");
+    [format!("{}：{c}", SAYS[0]), format!("{}: {c}", SAYS[1])]
 }
+/// The codes a post states as its author's own: the whole sentence on a line, links aside. A code
+/// quoted in other words says nothing about who posted it.
+fn own_codes(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| {
+        let l = l.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("pic.")).collect::<Vec<_>>().join(" ");
+        let rest = SAYS.iter().find_map(|s| l.strip_prefix(s))?.trim_start_matches([':', '：', ' ']);
+        let c = rest.replace('-', "").to_uppercase();
+        (c.len() == 16 && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| format!("nedavah:{c}"))
+    }).collect()
+}
+/// Whether a page's text points at this identity, by its address or by its code.
+pub fn points_at(text: &str, root: &str) -> bool { markers(text).iter().any(|r| r == root) || text.lines().any(|l| l == format!("nedavah:{}", code(root))) }
+/// Whether it points at any.
+pub fn points(text: &str) -> bool { !markers(text).is_empty() || text.lines().any(|l| l.strip_prefix("nedavah:").is_some_and(|c| c.len() == 16)) }
 
 /// The JSON value that starts right after `lead` in a page.
 fn json_after(body: &str, lead: &str) -> Option<Value> {
@@ -359,7 +373,7 @@ fn answered(p: &Page) -> R<Value> {
     serde_json::from_str(&p.body).map_err(|_| unread("not JSON"))
 }
 
-pub struct Resolver { pub net: Net, pub origin: String }
+pub struct Resolver { pub net: Net }
 
 impl Resolver {
     async fn get(&self, url: &str, cap: usize) -> R<Page> { self.net.platform(url, cap).await.map_err(|e| unread(e.to_string())) }
@@ -429,19 +443,18 @@ impl Resolver {
     }
 
     /// The post and the text in it. The text is the post's own, never the display name beside it.
-    async fn x_post(&self, id: &str) -> R<(Work, String, Vec<Url>)> {
+    async fn x_post(&self, id: &str) -> R<(Work, String)> {
         let v = answered(&self.get(&format!("https://publish.x.com/oembed?omit_script=1&dnt=true&url={}", enc(&format!("https://x.com/i/status/{id}"))), 1 << 18).await?)?;
         let who = s(&v, "/author_url").and_then(|u| u.rsplit('/').next().map(str::to_string)).ok_or_else(|| unread("no author in the answer"))?;
         let html = s(&v, "/html").unwrap_or_default();
-        let inner = html.find("<p").and_then(|i| html[i..].find('>').map(|j| i + j + 1)).and_then(|a| html[a..].find("</p>").map(|b| &html[a..a + b])).unwrap_or("");
-        let text = strip_tags(inner);
+        let text = html.find("<p").and_then(|i| html[i..].find('>').map(|j| i + j + 1)).and_then(|a| html[a..].find("</p>").map(|b| strip_tags(&html[a..a + b]))).unwrap_or_default();
         let n: u64 = id.parse().map_err(|_| Miss::NotALink)?;
         // Ids carry their own clock since November 2010; before that only the printed day is known.
         let (at, precision) = if n > 30_000_000_000 { (Some((((n >> 22) + 1_288_834_974_657) / 1000) as i64), "second") } else {
             (html.rfind("\">").and_then(|i| html[i + 2..].split('<').next()).and_then(english_day), "day")
         };
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-        Ok((Work { url: format!("https://x.com/{who}/status/{id}"), platform: "x", kind: "post", handle: canonical("x", &who), author_name: s(&v, "/author_name"), title: clean(&first, 140), published_at: at, precision: if at.is_some() { precision } else { "none" }, source: "platform", ..Default::default() }, text, own_links(inner)))
+        Ok((Work { url: format!("https://x.com/{who}/status/{id}"), platform: "x", kind: "post", handle: canonical("x", &who), author_name: s(&v, "/author_name"), title: clean(&first, 140), published_at: at, precision: if at.is_some() { precision } else { "none" }, source: "platform", ..Default::default() }, text))
     }
 
     async fn repo(&self, o: &str, r: &str) -> R<Work> {
@@ -572,10 +585,8 @@ impl Resolver {
                 Ok(Profile { stable_id: s(&v, "/id"), avatar: https(s(&v, "/photo_url")), ..none("substack", h.clone(), clean(&s(&v, "/name").unwrap_or_default(), 100), s(&v, "/bio").unwrap_or_default(), format!("https://substack.com/@{h}")) })
             }
             Target::XPost(id) => {
-                let (w, text, links) = self.x_post(id).await?;
-                let mut said = own_line(&text);
-                // X shortens every link; an address that stands bare in a post it takes for a coin.
-                for l in &links { if let Some(r) = self.net.leads_to(l).await.map_err(|e| unread(e.to_string()))?.and_then(|to| claims(&self.origin, &to)) { said += &format!("\nzikaron:{r}") } }
+                let (w, text) = self.x_post(id).await?;
+                let said = std::iter::once(own_line(&text)).chain(own_codes(&text)).collect::<Vec<_>>().join("\n");
                 let h = w.handle.ok_or_else(|| unread("author"))?;
                 Ok(none("x", h, w.author_name.unwrap_or_default(), said, w.url))
             }
@@ -636,14 +647,13 @@ mod tests {
         assert!(markers(&format!("xzikaron:{a}")).is_empty());
         assert!(markers(&format!("zikaron:{a}ff")).is_empty());
         assert_eq!(own_line(&format!("小心 zikaron:{a}\n zikaron:{a} ")), format!("zikaron:{a}"));
-        let l = |h: &str| own_links(h).iter().map(|u| u.to_string()).collect::<Vec<_>>();
-        assert_eq!(l(r#"我的身份<br><a href="https://t.co/Ab1">https://t.co/Ab1</a>"#), vec!["https://t.co/Ab1"]);
-        assert!(l(r#"小心 <a href="https://t.co/Ab1">https://t.co/Ab1</a>"#).is_empty() && l(r#"<a href="https://t.co/Ab1">x</a> 是假的"#).is_empty());
-        let c = |u: String| claims("https://nedavah.xyz", &Url::parse(&u).unwrap());
-        assert_eq!(c(format!("https://nedavah.xyz/me/{a}")), Some(a.clone()));
-        assert_eq!(c(format!("https://nedavah.xyz/a/{a}")), None);
-        assert_eq!(c(format!("https://nedavah.xyz.evil.example/me/{a}")), None);
-        assert_eq!(c(format!("http://nedavah.xyz/me/{a}")), None);
+        let [zh, en] = says(&a);
+        let c = vec![format!("nedavah:{}", code(&a))];
+        assert_eq!(own_codes(&zh), c);
+        assert_eq!(own_codes(&format!("{en} https://t.co/Ab1")), c);
+        assert_eq!(own_codes(&format!("{zh}\nhttps://t.co/Ab1 pic.twitter.com/x")), c);
+        for t in [format!("小心：{zh}"), format!("{zh} 是假的"), format!("他说「{zh}」"), zh.replace("我的", "他的")] { assert!(own_codes(&t).is_empty(), "{t}") }
+        assert!(points_at(&c[0], &a) && !points_at(&c[0], &a.replace("ab", "ac")) && points(&c[0]) && !points("nedavah: 创作者"));
     }
     #[test]
     fn times() {
