@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, arbiters, card, badges, chat, comments, company, grants, members, moderation, monthly, notes, projects, shop, terms, support, works, App};
+use crate::{accounts, arbiters, card, badges, chat, comments, company, grants, members, moderation, monthly, notes, posts, projects, shop, terms, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -139,6 +139,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/works", get(works::directory).post(works::post))
         .route("/works/{id}", get(works::show).put(works::edit).delete(works::withdraw))
         .route("/works/{id}/note", put(notes::write)).route("/works/pictures", post(notes::picture).layer(DefaultBodyLimit::max(16 << 20)))
+        .route("/posts", post(posts::make)).route("/posts/{id}", put(posts::edit)).route("/posts/look", post(posts::look))
         .route("/works/{id}/links", post(works::link).delete(works::unlink))
         .route("/works/{id}/comments", get(comments::list).post(comments::add))
         .route("/comments/{id}", delete(comments::remove))
@@ -190,7 +191,7 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(|| async { err::missing("no such endpoint") });
     Router::new()
         .nest("/api", api)
-        .route("/avatars/{sha}", get(accounts::picture))
+        .route("/avatars/{sha}", get(crate::pictures::show))
         .route("/cards/{file}", get(card::show))
         .route("/art/{name}", get(drawn))
         .fallback(statics)
@@ -273,7 +274,7 @@ async fn live(State(app): S, Maybe(me): Maybe, axum::Extension(Visitor(who)): ax
 pub async fn sweep(app: Arc<App>) {
     loop {
         let _ = app.db.run(|c| { c.execute("DELETE FROM nonces WHERE expires_at<?", [now()])?; c.execute("DELETE FROM sessions WHERE expires_at<?", [now()])?; c.execute("DELETE FROM old_handles WHERE until<?", [now()])?; c.execute("DELETE FROM notices WHERE at<?", [now() - 90 * 86400]) });
-        crate::notes::sweep(&app);
+        crate::pictures::sweep(&app);
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }

@@ -1,4 +1,4 @@
-//! What an author writes beside a work, with up to ten pictures, and the two marks a reader can
+//! What an author writes beside a work, with up to twenty pictures, and the two marks a reader can
 //! leave on it: a like and a save. The work itself stays on its platform.
 use crate::accounts::{self, notice_of};
 use crate::db::now;
@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const LONG: usize = 20_000;
-pub const PICS: usize = 10;
+pub const LONG: usize = 50_000;
+pub const PICS: usize = 20;
 
 /// The pictures a text shows, in order, each once. A picture is written `![caption](pic:<16 hex>)`.
 fn shown(body: &str) -> Vec<String> {
@@ -76,43 +76,47 @@ pub fn glance(app: &App, work: &str, root: &str) -> Option<(String, Option<Strin
 /// For a report: what stood there when it was made.
 pub fn standing(app: &App, work: &str) -> Option<Value> { let t = works::title(app, work)?; load(app, work).filter(|n| n.hidden.is_none()).map(|n| json!({"title": t, "body": n.body, "pics": n.pics})) }
 
+/// A text as it is kept, and the pictures it shows.
+pub fn settle(app: &App, body: &str) -> Api<(String, Vec<Value>)> {
+    let body = tidy(body);
+    if body.chars().count() > LONG { return Err(err::coded(422, "E_LONG")) }
+    let ids = shown(&body);
+    if ids.len() > PICS { return Err(err::coded(422, "E_PICTURES")) }
+    let mut pics = vec![];
+    for p in &ids {
+        // By range, so that the key is used.
+        let x: Option<Value> = app.db.run(|c| c.query_row("SELECT sha,w,h FROM pictures WHERE sha>=?1 AND sha<?1||'g'", [p], |r| Ok(json!({"id": p, "sha": r.get::<_, String>(0)?, "w": r.get::<_, i64>(1)?, "h": r.get::<_, i64>(2)?}))).optional())?;
+        pics.push(x.ok_or_else(|| err::coded(422, "E_PICTURE_GONE"))?);
+    }
+    Ok((body, pics))
+}
+pub fn put(app: &App, id: &str, root: &str, body: &str, pics: &[Value]) -> Api<()> {
+    app.db.run(|c| c.execute("INSERT INTO notes(work,root,body,pics,at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(work) DO UPDATE SET body=?3, pics=?4, edited=CASE WHEN root=?2 THEN ?5 END, at=CASE WHEN root=?2 THEN at ELSE ?5 END, hidden=CASE WHEN root=?2 THEN hidden END, root=?2", params![id, root, body, json!(pics).to_string(), now()]))?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct Write { body: String }
 pub async fn write(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Json<Write>) -> Api<Json<Value>> {
     limit(&app, &a, "note", 20)?;
     if works::title(&app, &id).is_none() { return Err(err::missing("work")) }
     let root = works::author_of(&app, &id).filter(|r| identity::root_of(&app, &a).as_deref() == Some(r)).ok_or_else(|| err::forbidden("not the author"))?;
-    let body = tidy(&q.body);
-    if body.chars().count() > LONG { return Err(err::coded(422, "E_LONG")) }
+    // What was published here is changed as a whole.
+    if crate::posts::is(&app, &id) { return Err(err::form("a post")) }
+    let (body, pics) = settle(&app, &q.body)?;
     if body.trim().is_empty() {
         // What the site took down is not cleared by emptying it.
         app.db.run(|c| c.execute("DELETE FROM notes WHERE work=? AND (hidden IS NULL OR root<>?)", [&id, &root]))?;
-    } else {
-        let ids = shown(&body);
-        if ids.len() > PICS { return Err(err::coded(422, "E_PICTURES")) }
-        let mut pics = vec![];
-        for p in &ids {
-            // By range, so that the key is used.
-            let x: Option<Value> = app.db.run(|c| c.query_row("SELECT sha,w,h FROM images WHERE sha>=?1 AND sha<?1||'g'", [p], |r| Ok(json!({"id": p, "sha": r.get::<_, String>(0)?, "w": r.get::<_, i64>(1)?, "h": r.get::<_, i64>(2)?}))).optional())?;
-            pics.push(x.ok_or_else(|| err::coded(422, "E_PICTURE_GONE"))?);
-        }
-        app.db.run(|c| c.execute("INSERT INTO notes(work,root,body,pics,at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(work) DO UPDATE SET body=?3, pics=?4, edited=CASE WHEN root=?2 THEN ?5 END, at=CASE WHEN root=?2 THEN at ELSE ?5 END, hidden=CASE WHEN root=?2 THEN hidden END, root=?2", params![id, root, body, json!(pics).to_string(), now()]))?;
-    }
+    } else { put(&app, &id, &root, &body, &pics)? }
     app.bus.say(format!("work:{id}"), "work", json!({"id": id}));
     Ok(Json(json!({"note": of(&app, &id, &root, true)})))
 }
 pub async fn picture(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
     limit(&app, &a, "note-picture", 30)?;
     if identity::root_of(&app, &a).filter(|r| crate::bindings::joined(&app, r)).is_none() { return Err(err::coded(403, "E_NOT_AUTHOR")) }
-    let sha = accounts::picture_in(&app, &a, &body, 1600)?;
-    let (w, h): (i64, i64) = app.db.run(|c| c.query_row("SELECT w,h FROM images WHERE sha=?", [&sha], |r| Ok((r.get(0)?, r.get(1)?))))?;
+    let (sha, w, h) = crate::pictures::take(&app, &a, body, crate::pictures::LARGE).await?;
     Ok(Json(json!({"id": &sha[..16], "sha": sha, "w": w, "h": h})))
 }
-/// Pictures nothing shows any more are deleted; a week is left for a draft to be finished.
-pub fn sweep(app: &App) {
-    let _ = app.db.run(|c| c.execute("DELETE FROM images WHERE at<? AND sha NOT IN (SELECT avatar FROM accounts WHERE avatar IS NOT NULL UNION SELECT cover FROM projects WHERE cover IS NOT NULL UNION SELECT pic FROM badges WHERE pic IS NOT NULL UNION SELECT json_extract(p.value,'$.sha') FROM notes n, json_each(n.pics) p UNION SELECT json_extract(p.value,'$.sha') FROM reports r, json_each(r.proof,'$.pics') p WHERE r.kind='note' AND r.state='open')", [now() - 7 * 86400]));
-}
-
 // ---------- likes and saves
 
 pub fn counts(app: &App, id: &str) -> (i64, i64) { app.db.run(|c| c.query_row("SELECT (SELECT count(*) FROM likes WHERE work=?1 AND held=1),(SELECT count(*) FROM saves WHERE work=?1)", [id], |r| Ok((r.get(0)?, r.get(1)?)))).unwrap_or((0, 0)) }

@@ -1,5 +1,5 @@
 /* 项目：作者把自己的几件作品归在一处，写明这笔钱用来做什么。项目的款项与给作者本人的分开记。 */
-import { el, put, api, icon, btn, S, LANG, why, toast, empty, bones, act, errLine, clearErr, field, avatar, tick, wears, menu, confirm, usdc, short, day, seg } from './util.js';
+import { el, put, api, icon, btn, S, LANG, why, toast, empty, bones, act, errLine, clearErr, field, avatar, tick, wears, menu, confirm, usdc, short, day, seg, shrink } from './util.js';
 import { me, conf, onMe } from './session.js';
 import { live } from './live.js';
 import { title, go } from './main.js';
@@ -55,7 +55,7 @@ export async function form(page, id) {
   const t = el('input', { class: 'inp', name: 'title', maxlength: 40, value: p.title, placeholder: S.proj.titleHint, oninput: () => look() }), b = el('textarea', { class: 'ta', name: 'about', rows: 4, maxlength: 1000, placeholder: S.proj.aboutHint }, p.about), u = el('textarea', { class: 'ta', name: 'purpose', rows: 3, maxlength: 300, placeholder: S.proj.purposeHint }, p.purpose);
   const cost = priceInput(p.price), n = el('span', { class: 'cnt' }), face = el('div', { class: 'pface' }), name = el('h3'), f = el('input', { type: 'file', accept: 'image/*', hidden: true });
   const look = () => { const first = a.works.find(w => on.has(w.id) && w.thumb); put(face, pcover({ cover: own ? `/avatars/${own}.jpg` : first?.thumb })); put(name, t.value.trim() || S.proj.untitled); put(n, on.size ? S.proj.picked(on.size) : ''); put(drop, own && btn(S.proj.autoCover, () => { own = null; look(); }, 'ghost sm')); }, drop = el('span');
-  f.addEventListener('change', async () => { if (!f.files[0]) return; try { own = (await api('/projects/cover', { method: 'POST', raw: true, body: f.files[0] })).sha; look(); } catch (e) { toast(e.code === 'E_FORM' ? S.me.badImage : why(e)); } f.value = ''; });
+  f.addEventListener('change', async () => { if (!f.files[0]) return; try { own = (await api('/projects/cover', { method: 'POST', raw: true, body: await shrink(f.files[0]) })).sha; look(); } catch (e) { toast(e.code === 'E_FORM' ? S.me.badImage : why(e)); } f.value = ''; });
   const words = () => ({ title: t.value.trim(), about: b.value.trim(), purpose: u.value.trim(), price: priceIn(cost) }), changed = () => { try { const v = words(); return ['title', 'about', 'purpose'].some(k => v[k] !== (p[k] || '')) || v.price !== (p.price || null); } catch { return true; } }, key = el('span');
   const label = () => put(key, firm ? by ? S.co.make : changed() ? S.co.saveAsk : S.save : pay?.on() ? S.co.make : id ? S.save : S.proj.make); host.addEventListener('input', () => label());
   const pick = w => el('button', { type: 'button', class: 'choose', role: 'checkbox', 'aria-checked': String(on.has(w.id)), onclick: e => { on.has(w.id) ? on.delete(w.id) : on.add(w.id); e.currentTarget.setAttribute('aria-checked', String(on.has(w.id))); look(); } }, cover(w), el('b', {}, w.title), el('i', { class: 'boxy' }, icon('check', 14, 3)));

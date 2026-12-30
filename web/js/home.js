@@ -1,4 +1,4 @@
-import { renew, el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu, store, nowS, ApiError } from './util.js';
+import { renew, el, put, api, icon, btn, S, toast, why, sheet, act, errLine, field, bones, empty, closeAll, avatar, tick, wears, pname, published, clearErr, menu, store, nowS, ApiError, small } from './util.js';
 import { me, openLogin, onMe } from './session.js';
 import { live } from './live.js';
 import { go, title } from './main.js';
@@ -20,13 +20,22 @@ export async function open(text) {
     s.draw({ title: S.home.cannot, body: el('p', { class: 'say' }, why(e)), foot: [btn(S.close, () => s.close()), ['E_UNREAD', 'E_NET'].includes(e.code) ? btn(S.retry, () => { s.close(); open(text); }, 'primary') : null] });
   }
 }
-/* 作者贴自己的作品 */
+/* 添加作品：已核验账号的链接最显眼；其余的在本站写 */
 export function post() {
-  let recs = null; const i = el('input', { class: 'inp', placeholder: 'https://', name: 'url', autofocus: true }), more = el('details', { class: 'withrecs', ontoggle: async e => { if (e.currentTarget.open && !recs) { const d = e.currentTarget, m = await import('./records.js'); recs = m.chooser(); d.append(recs.node); } } }, el('summary', {}, icon('seal', 17), S.recs.withWork, icon('down', 15))), s = sheet({ title: S.post.go, body: [field(S.post.label, i, S.post.hint), more, errLine()], foot: [btn(S.cancel, () => s.close()), act(S.post.put, async () => { clearErr(s.box); if (!i.value.trim()) return i.focus(); const c = recs?.chosen(), r = await api('/works', { method: 'POST', body: { url: i.value } }); await directory(true).catch(() => { }); /* 作品已经收下；记录没放上的，说明原因，去内页再放 */ let fail = null; if (c) try { await api(`/works/${r.work}/records`, { method: 'POST', body: c }); } catch (e) { fail = e; } s.close(); go(`/w/${r.work}` + (fail ? '/records' : '')); if (fail) toast(why(fail), 5000); })] }); i.focus();
+  let recs = null, s; const i = el('input', { class: 'inp', placeholder: 'https://', name: 'url', autofocus: true }), more = el('details', { class: 'withrecs', ontoggle: async e => { if (e.currentTarget.open && !recs) { const d = e.currentTarget, m = await import('./records.js'); recs = m.chooser(); d.append(recs.node); } } }, el('summary', {}, icon('seal', 17), S.recs.withWork, icon('down', 15)));
+  const put2 = async () => {
+    clearErr(s.box); const url = i.value.trim(); if (!url) return i.focus(); const c = recs?.chosen(); let r;
+    try { r = await api('/works', { method: 'POST', body: { url } }); } catch (e) {
+      /* 不是已核验平台上的：看看能不能作为外部链接，在本站建一页 */
+      if (!['E_NOT_YOURS', 'E_UNREAD', 'E_GONE', 'E_WORK_LINK'].includes(e.code)) throw e; let x = null; try { x = await api('/posts/look', { method: 'POST', body: { url, main: true } }); } catch (o) { throw ['E_PLATFORM_LINK', 'E_NOT_YOURS'].includes(o.code) ? o : e; } if (!x || x.card) throw e; s.close(); return go('/w/new?link=' + encodeURIComponent(x.link));
+    }
+    await directory(true).catch(() => { }); /* 作品已经收下；记录没放上的，说明原因，去内页再放 */ let fail = null; if (c) try { await api(`/works/${r.work}/records`, { method: 'POST', body: c }); } catch (e) { fail = e; } s.close(); go(`/w/${r.work}` + (fail ? '/records' : '')); if (fail) toast(why(fail), 5000);
+  };
+  s = sheet({ title: S.post.go, body: [field(S.post.label, i, S.post.hint), more, errLine(), el('div', { class: 'orline' }, el('span', {}, S.post.or)), el('button', { type: 'button', class: 'herekey', onclick: () => { s.close(); go('/w/new'); } }, icon('edit', 20), el('span', {}, el('b', {}, S.post.here), el('small', {}, S.post.hereSay)), icon('go', 18))], foot: [btn(S.cancel, () => s.close()), act(S.post.put, put2)] }); i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); s.box.querySelector('footer .primary').click(); } }); i.focus();
 }
 
 export const meta = w => el('span', { class: 'meta' }, el('span', { class: 'by' }, w.authorName || w.handle || S.someone, tick(w.root), wears(dir?.authors.find(a => a.root === w.root))), el('span', {}, pname(w.platform)), published(w) && el('time', {}, published(w).slice(0, 10)));
-export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'chat', track: 'bell', artwork: 'image', article: 'book', page: 'book' }[w.kind] || 'image'; const c = el('span', { class: 'cover p-' + w.platform, 'aria-hidden': 'true' }, icon(g, 28, 1.4)); if (w.thumb || w.picture) { const i = el('img', { src: w.thumb || w.picture, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); c.append(i); } return c; }
+export function cover(w) { const g = { repo: 'branch', gist: 'branch', post: 'chat', track: 'bell', artwork: 'image', pictures: 'image', article: 'book', page: 'book', link: 'link', video: 'play', short: 'play', live: 'play' }[w.kind] || 'image'; const c = el('span', { class: 'cover p-' + w.platform, 'aria-hidden': 'true' }, icon(g, 28, 1.4)); if (w.thumb || w.picture) { const i = el('img', { src: small(w.thumb || w.picture), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); c.append(i); } return c; }
 export const row = (w, why, more) => el('article', { class: 'item' }, el('a', { class: 'hit', href: '/w/' + w.id }, cover(w), el('span', { class: 'txt' }, el('b', {}, w.title), w.line && el('span', { class: 'line1' }, w.line), meta(w), why && el('span', { class: 'why' }, why))), more);
 export const authorRow = a => el('a', { class: 'person line', href: '/a/' + a.root }, avatar(a, 44), el('div', {}, el('b', {}, el('bdi', {}, a.name || a.root.slice(0, 10)), tick(true), wears(a)), el('small', {}, a.accounts.map(x => pname(x.platform)).join(' · '))), icon('go', 18));
 

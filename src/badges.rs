@@ -7,7 +7,7 @@ use crate::error::{self as err, Api};
 use crate::resolve::clean;
 use crate::web::{limit, Me, S};
 use crate::{bindings, identity, projects, App};
-use akhuzan_market::crypto::{hex_encode, random, sha256};
+use akhuzan_market::crypto::{hex_encode, random};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::Json;
@@ -57,7 +57,7 @@ fn check(app: &App, q: Write) -> Api<Write> {
     let (name, words, glyph) = (clean(&q.name, 12), clean(&q.words, 60), clean(&q.glyph, 2));
     if name.is_empty() { return Err(err::form("name")) }
     if !(0..8).contains(&q.tone) { return Err(err::form("tone")) }
-    if let Some(p) = &q.pic { if app.db.run(|d| d.query_row("SELECT 1 FROM images WHERE sha=?", [p], |_| Ok(())).optional())?.is_none() { return Err(err::form("picture")) } } else if glyph.is_empty() { return Err(err::form("face")) }
+    if let Some(p) = &q.pic { if !crate::pictures::is(&app, p) { return Err(err::form("picture")) } } else if glyph.is_empty() { return Err(err::form("face")) }
     Ok(Write { name, words, glyph, ..q })
 }
 pub async fn make(State(app): S, Me(a): Me, Json(q): Json<Write>) -> Api<Json<Value>> {
@@ -91,8 +91,7 @@ pub async fn picture(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> 
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).map_err(|_| err::form("image"))?;
     let out = out.into_inner();
-    let sha = hex_encode(&sha256(&out));
-    app.db.run(|c| c.execute("INSERT OR IGNORE INTO images VALUES(?,?,160,160,?,?)", params![sha, out, a, now()]))?;
+    let sha = crate::pictures::keep(&app, &a, &out, 160, 160)?;
     Ok(Json(json!({"sha": sha})))
 }
 

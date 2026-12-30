@@ -96,6 +96,8 @@ pub fn find_link(text: &str) -> Option<Url> {
     Some(u)
 }
 
+/// The places that say who published what is on them.
+pub fn on_platform(u: &Url) -> bool { let h = u.host_str().unwrap_or("").trim_start_matches("www.").to_lowercase(); ["youtube.com", "youtu.be", "x.com", "twitter.com", "github.com", "bilibili.com", "b23.tv", "pixiv.net", "soundcloud.com"].iter().any(|p| h == *p || h.ends_with(&format!(".{p}"))) }
 pub fn target(u: &Url) -> Option<Target> {
     let host = u.host_str()?.trim_start_matches("www.").to_lowercase();
     let s = seg(u);
@@ -376,6 +378,8 @@ pub struct Resolver { pub net: Net }
 impl Resolver {
     async fn get(&self, url: &str, cap: usize) -> R<Page> { self.net.platform(url, cap).await.map_err(|e| unread(e.to_string())) }
 
+    /// Where an address ends up, after what it is sent on to.
+    pub async fn lands(&self, u: &Url) -> Option<Url> { self.net.open(u, 1 << 14).await.ok().map(|p| p.url) }
     pub async fn find(&self, u: &Url) -> R<Found> {
         let t = target(u).ok_or(Miss::NotALink)?;
         self.of(t).await

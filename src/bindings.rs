@@ -77,7 +77,7 @@ fn judge(app: &App, a: &Author, p: &Profile) -> Option<Binding> {
 
 /// Every page that shows this author's works hears that something about the author changed.
 pub fn tell_works(app: &App, root: &str) {
-    let ids: Vec<String> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT w.id FROM works w JOIN bindings b ON {SAME} WHERE b.root=? LIMIT 500"))?; let v = s.query_map([root], |r| r.get(0))?.collect(); v }).unwrap_or_default();
+    let ids: Vec<String> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT w.id FROM works w JOIN bindings b ON {SAME} WHERE b.root=?1 UNION SELECT id FROM works WHERE platform='nedavah' AND handle=?1 LIMIT 500"))?; let v = s.query_map([root], |r| r.get(0))?.collect(); v }).unwrap_or_default();
     for id in ids { app.bus.say(format!("work:{id}"), "work", json!({"id": id})) }
 }
 

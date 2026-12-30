@@ -24,7 +24,8 @@ pub async fn report(State(app): S, Me(a): Me, Json(q): Json<Report>) -> Api<Json
     limit(&app, &a, "report", 6)?;
     if !RULES.contains(&q.rule.as_str()) { return Err(err::form("rule")) }
     let proof = match q.kind.as_str() {
-        "work" => { let t = works::title(&app, &q.target).ok_or_else(|| err::missing("work"))?; json!({"title": t}) }
+        "work" => { let t = works::title(&app, &q.target).ok_or_else(|| err::missing("work"))?; // What was published here is taken down whole: the text that stood there is kept with the report.
+            if crate::posts::is(&app, &q.target) { let mut p = crate::notes::standing(&app, &q.target).unwrap_or(json!({"title": t})); p["link"] = crate::posts::of(&app, &q.target)["link"].clone(); p } else { json!({"title": t}) } }
         "note" => crate::notes::standing(&app, &q.target).ok_or_else(|| err::missing("note"))?,
         "comment" => { let r: Option<(String, String, String)> = app.db.run(|c| c.query_row("SELECT work,account,body FROM comments WHERE id=? AND gone IS NULL", [&q.target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())?; let (w, f, b) = r.ok_or_else(|| err::missing("comment"))?; json!({"work": w, "from": f, "body": b}) }
         "item" => { let (t, r) = crate::shop::named(&app, &q.target).ok_or_else(|| err::missing("item"))?; json!({"title": t, "root": r}) }

@@ -1,6 +1,6 @@
 /* Markdown 变成节点。只认下面这些写法，其余照原样当文字；从不插入 HTML。
    图片写作 ![图注](pic:编号)，编号对应随说明一起来的图片；别处的图片只当链接，读者的地址不外泄。 */
-import { el, rich } from './util.js';
+import { el, rich, icon, pname, tick } from './util.js';
 const HR = /^ {0,3}([-*_])(?: *\1){2,} *$/, HEAD = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/, ITEM = /^( *)([-*+]|\d{1,9}[.)])\s+(.*)$/, FENCE = /^ {0,3}```/, QUOTE = /^ {0,3}> ?/, SEP = /^ *\|?(?: *:?-+:? *\|)+ *:?-*:? *$/, PIC = /^!\[([^\]\n]*)\]\(pic:([0-9a-f]{16})\)$/;
 export const REF = /!\[([^\]\n]*)\]\(pic:([0-9a-f]{16})\)/g;
 export const refs = t => [...new Set([...t.matchAll(REF)].map(m => m[2]))];
@@ -24,13 +24,19 @@ function inline(t, deep = 0) {
 }
 const lines = l => l.flatMap((x, i) => i ? [el('br'), ...inline(x)] : inline(x));
 
-export function render(t, pics = [], deep = 0) {
+/* 平台上的一件：封面、标题、是谁的。按下去原平台 */
+export const linkCard = c => el('a', { class: 'xcard' + (['video', 'short', 'live'].includes(c.kind) ? ' film' : ''), href: c.url, target: '_blank', rel: 'noopener noreferrer' }, el('span', { class: 'xpic p-' + c.platform }, icon({ video: 'play', short: 'play', live: 'play', track: 'play', repo: 'branch', gist: 'branch', post: 'chat', artwork: 'image' }[c.kind] || 'link', 30, 1.5), c.thumb && el('img', { src: c.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: e => e.target.remove() }), ['video', 'short', 'live'].includes(c.kind) && el('i', { class: 'playkey' }, icon('play', 24))), el('span', { class: 'xtext' }, el('b', {}, c.title || c.url), el('small', {}, pname(c.platform), c.author && [' · ', el('bdi', {}, c.author), tick(c.root)])));
+
+/* cards：单独成行的链接，站点读过它是什么的，画成卡片 */
+export function render(t, pics = [], deep = 0, cards = null) {
+  const card = x => cards && Object.hasOwn(cards, x) ? cards[x] : null;
   const by = new Map(pics.map(p => [p.id, p])), L = Array.isArray(t) ? t : t.replace(/\r\n/g, '\n').replace(/\t/g, '    ').split('\n'), out = []; let i = 0;
-  const other = x => !x.trim() || HR.test(x) || HEAD.test(x) || FENCE.test(x) || QUOTE.test(x) || ITEM.test(x) || PIC.test(x.trim());
+  const other = x => !x.trim() || HR.test(x) || HEAD.test(x) || FENCE.test(x) || QUOTE.test(x) || ITEM.test(x) || PIC.test(x.trim()) || card(x.trim());
   while (i < L.length) {
     const l = L[i]; let m;
     if (!l.trim()) { i++; continue; }
     if (FENCE.test(l)) { const b = []; for (i++; i < L.length && !FENCE.test(L[i]); i++) b.push(L[i]); i++; out.push(el('pre', {}, el('code', {}, b.join('\n')))); continue; }
+    if (card(l.trim())) { out.push(linkCard(card(l.trim()))); i++; continue; }
     if (HR.test(l)) { out.push(el('hr')); i++; continue; }
     if (m = HEAD.exec(l)) { out.push(el('h' + Math.min(m[1].length + 2, 5), {}, inline(m[2]))); i++; continue; }
     if (m = PIC.exec(l.trim())) { const p = by.get(m[2]); if (p) out.push(el('figure', {}, el('img', { src: `/avatars/${p.sha}.jpg`, width: p.w, height: p.h, alt: m[1], loading: 'lazy', decoding: 'async' }), m[1] && el('figcaption', {}, m[1]))); i++; continue; }

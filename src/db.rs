@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS accounts(
 CREATE TABLE IF NOT EXISTS old_handles(handle TEXT PRIMARY KEY, address TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL, message TEXT NOT NULL, data TEXT, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS images(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL);
+-- The files are in `pictures/`, each under its digest.
+CREATE TABLE IF NOT EXISTS pictures(sha TEXT PRIMARY KEY, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL, size INTEGER NOT NULL);
 -- Authors a reader wants to find again: seen by that reader alone, told to nobody, counted nowhere.
 CREATE TABLE IF NOT EXISTS shelf(account TEXT NOT NULL, root TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,root));
 -- What an author asks for a month. Without a price there is no subscribing.
@@ -84,6 +85,10 @@ CREATE TABLE IF NOT EXISTS works(
   repost INTEGER, source TEXT NOT NULL, topics TEXT NOT NULL DEFAULT '[]', added_by TEXT, added_at INTEGER NOT NULL, fetched_at INTEGER NOT NULL,
   gone_at INTEGER, hidden TEXT);
 CREATE INDEX IF NOT EXISTS works_account ON works(platform, handle);
+-- What an author published here: a work whose platform is `nedavah` and whose handle is the author's
+-- identity. Its text and pictures are its note; `link` is an outside address it stands for, `cards`
+-- what the platforms say of the videos and the like it points to.
+CREATE TABLE IF NOT EXISTS posts(work TEXT PRIMARY KEY, link TEXT, cover TEXT, cards TEXT NOT NULL DEFAULT '{}');
 -- "This came from that": said by whoever, shown side by side, judged by nobody.
 CREATE TABLE IF NOT EXISTS links(kind TEXT NOT NULL, work TEXT NOT NULL, other TEXT NOT NULL, by_account TEXT NOT NULL, by_author INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY(kind,work,other));
 -- An original that is not on this site: its address only.

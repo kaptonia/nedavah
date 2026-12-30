@@ -405,7 +405,7 @@ pub fn address(app: &App, id: &str) -> Option<String> { card(app, id).map(|w| fo
 /// A picture as the pages show it, one kept here or the platform's own, cut to `w` by `h`.
 async fn picture(app: &App, at: &str, w: u32, h: u32) -> Option<image::RgbImage> {
     let mut bars = false;
-    let b = if let Some(f) = at.strip_prefix("/avatars/") { let sha = f.split('.').next()?.to_string(); app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha], |r| r.get::<_, Vec<u8>>(0))).ok()? } else {
+    let b = if let Some(f) = at.strip_prefix("/avatars/") { crate::pictures::bytes(app, f.split('.').next()?)? } else {
         let get = |u: String| async move { app.resolver.net.picture(&url::Url::parse(&u).ok()?, 8 << 20).await.ok() };
         // YouTube has a large still of many videos; the one every video has stands between black bars.
         let large = if at.starts_with("https://i.ytimg.com/") && at.ends_with("/hqdefault.jpg") { bars = true; get(at.replace("/hqdefault.jpg", "/maxresdefault.jpg")).await } else { None };

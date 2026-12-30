@@ -21,6 +21,7 @@ base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hkdf = "0.12"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+webp = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "stream"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # One encrypted backup of everything the site keeps: both databases, copied whole while the site
-# runs, with the files and pictures beside them. The newest fourteen stay.
+# runs, with the files beside them. The newest fourteen stay. Pictures never change once they are
+# there, so each is kept once, encrypted, in `pictures/`, until two weeks after the site let it go.
 #
 #   sudo nedavah-backup                       make one
 #   sudo nedavah-backup open FILE DIRECTORY   open one into an empty directory, and check it
@@ -22,7 +23,11 @@ P
 if [ "${1:-}" = open ]; then
   [ "$(seal "$2")" = "$(cut -c1-64 "$2.mac")" ] || { echo "$2: not a backup made with this key" >&2; exit 1; }
   mkdir -p "$3"; [ -z "$(ls -A "$3")" ] || { echo "$3 is not empty" >&2; exit 1; }
-  enc -d -in "$2" | tar -xz -C "$3"; check "$3"; echo "opened into $3, databases sound"; exit 0
+  enc -d -in "$2" | tar -xz -C "$3"; check "$3"
+  # Each picture has to be what its name says.
+  P=$(dirname "$2")/pictures; n=0
+  if [ -d "$P" ]; then for f in "$P"/*; do [ -f "$f" ] || continue; s=$(basename "$f"); d="$3/pictures/$(printf %.2s "$s")"; mkdir -p "$d"; enc -d -in "$f" > "$d/$s"; [ "$(sha256sum "$d/$s" | cut -c1-64)" = "$s" ] || { echo "picture $s is not what it was" >&2; exit 1; }; n=$((n+1)); done; fi
+  echo "opened into $3, databases sound, $n pictures"; exit 0
 fi
 mkdir -p "$OUT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 python3 -I - "$DATA" "$T" <<'P'
@@ -30,6 +35,7 @@ import sqlite3, shutil, sys, pathlib
 src, dst = map(pathlib.Path, sys.argv[1:])
 for p in sorted(src.rglob("*")):
     q = dst / p.relative_to(src)
+    if p.relative_to(src).parts[0] == "pictures": continue
     if p.is_dir(): q.mkdir(parents=True, exist_ok=True)
     elif p.name.endswith((".db-wal", ".db-shm")): pass
     elif p.suffix == ".db":
@@ -41,5 +47,8 @@ P
 check "$T"
 F="$OUT/nedavah-$(date -u +%Y%m%d-%H%M%S).bak"
 tar -cz -C "$T" . | enc -out "$F.part"; mv "$F.part" "$F"; seal "$F" > "$F.mac"
+mkdir -p "$OUT/pictures"
+if [ -d "$DATA/pictures" ]; then find "$DATA/pictures" -type f | while read -r f; do s=$(basename "$f"); [ ${#s} -eq 64 ] || continue; if [ -f "$OUT/pictures/$s" ]; then touch "$OUT/pictures/$s"; else enc -in "$f" -out "$OUT/pictures.part"; mv "$OUT/pictures.part" "$OUT/pictures/$s"; fi; done; fi
+find "$OUT/pictures" -type f -mtime +15 -delete
 ls -1 "$OUT"/nedavah-*.bak | sort -r | tail -n +15 | while read -r f; do rm -f "$f" "$f.mac"; done
 echo "$F $(stat -c %s "$F")"

@@ -19,6 +19,8 @@ pub mod live;
 pub mod moderation;
 pub mod monthly;
 pub mod notes;
+pub mod pictures;
+pub mod posts;
 pub mod projects;
 pub mod resolve;
 pub mod shop;
@@ -59,7 +61,7 @@ impl App {
         std::fs::create_dir_all(cfg.data.join("files"))?;
         let http = akhuzan_market::rpc::http_client(Duration::from_secs(12))?;
         let chains = cfg.chains.iter().map(|c| ChainCtx { cfg: c.clone(), rpc: akhuzan_market::rpc::Rpc::new(http.clone(), c.rpc.clone()), logs: akhuzan_market::rpc::Rpc::new(http.clone(), c.logs.clone()), times: Mutex::default() }).collect();
-        Ok(Arc::new(App {
+        let app = Arc::new(App {
             db: db::Db::open(&cfg.data.join("nedavah.db"))?,
             bus: live::Bus::default(),
             resolver: resolve::Resolver { net: Arc::new(fetch::Fetcher::new(cfg.stand_in.clone(), cfg.host())?) },
@@ -70,7 +72,9 @@ impl App {
             limits: Default::default(),
             shop: shop::Kernel::new(&cfg)?,
             cfg,
-        }))
+        });
+        pictures::move_out(&app)?;
+        Ok(app)
     }
     pub fn chain(&self, id: u64) -> Option<&ChainCtx> { self.chains.iter().find(|c| c.cfg.id == id) }
     pub fn start(self: &Arc<App>) {

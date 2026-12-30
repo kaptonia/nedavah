@@ -6,7 +6,7 @@ use crate::error::{self as err, Api};
 use crate::resolve::clean;
 use crate::support::{payable, TRANSFER};
 use crate::web::{limit, Maybe, Me, Visitor, S};
-use crate::{accounts, bindings, company, identity, monthly, works, App};
+use crate::{bindings, company, identity, monthly, works, App};
 use akhuzan_market::crypto::{hex_encode, random};
 use akhuzan_market::eth::parse_address;
 use axum::body::Bytes;
@@ -97,7 +97,7 @@ fn check(app: &App, root: &str, q: &Write) -> Api<Clean> {
     if q.works.len() > 100 { return Err(err::form("works")) }
     let mut w = vec![];
     for x in &q.works { if works::author_of(app, x).as_deref() != Some(root) { return Err(err::coded(403, "E_NOT_YOURS")) } if !w.contains(x) { w.push(x.clone()) } }
-    if let Some(c) = &q.cover { if app.db.run(|d| d.query_row("SELECT 1 FROM images WHERE sha=?", [c], |_| Ok(())).optional())?.is_none() { return Err(err::form("cover")) } }
+    if let Some(c) = &q.cover { if !crate::pictures::is(&app, c) { return Err(err::form("cover")) } }
     Ok(Clean { title, about: text(&q.about, 1000), purpose: text(&q.purpose, 300), cover: q.cover.clone(), works: w, price: monthly::priced(q.price.clone())? })
 }
 fn author(app: &App, a: &str) -> Api<String> { identity::root_of(app, a).filter(|r| bindings::joined(app, r)).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR")) }
@@ -192,7 +192,7 @@ pub fn settle(app: &App, id: &str, version: &str, stage: &str, v: &Value) -> rus
 pub async fn cover(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
     limit(&app, &a, "image", 20)?;
     author(&app, &a)?;
-    Ok(Json(json!({"sha": accounts::picture_in(&app, &a, &body, 1280)?})))
+    Ok(Json(json!({"sha": crate::pictures::take(&app, &a, body, 1600).await?.0})))
 }
 
 // ---------- which payments were for which project

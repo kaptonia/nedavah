@@ -33,7 +33,7 @@ const P = {
   check: 'M5 12.500l4.500 4.500L19 7.500', x: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', go: 'M9 5l7 7-7 7', down: 'M6 9l6 6 6-6', out: 'M8 16L17 7M9 7h8v8', plus: 'M12 5v14M5 12h14', more: 'M5 12h.01M12 12h.01M19 12h.01', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   home: 'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', chat: 'M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v7a2.500 2.500 0 0 1-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 0 1 4 13.500z', bell: 'M6 16V11a6 6 0 1 1 12 0v5l1.500 2h-15zM10 20.500h4', me: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20c1-3.800 4-5.500 7.500-5.500s6.500 1.700 7.500 5.500',
   company: 'M5 20V5.500A1.500 1.500 0 0 1 6.500 4h6A1.500 1.500 0 0 1 14 5.500V20M14 10h3.500A1.500 1.500 0 0 1 19 11.500V20M3.500 20h17M8.500 8h2M8.500 12h2M8.500 16h2',
-  load: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19.500h14',
+  play: 'M8.500 5.800v12.400a.8.800 0 0 0 1.200.7l9.800-6.200a.8.800 0 0 0 0-1.400L9.700 5.100a.8.800 0 0 0-1.200.7z', load: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19.500h14',
   swap: 'M8 19V6M4.500 9.500L8 6l3.500 3.500M16 5v13M12.500 14.500L16 18l3.500-3.500',
   scales: 'M12 4v16M8 20h8M5 7h14M5 7l-2.800 6.500a2.900 2.900 0 0 0 5.600 0L5 7M19 7l-2.800 6.500a2.900 2.900 0 0 0 5.600 0L19 7',
   heart: 'M12 20S4 15.200 4 9.300A4.300 4.300 0 0 1 12 7a4.300 4.300 0 0 1 8 2.300C20 15.200 12 20 12 20z', list: 'M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.01M4.500 12h.01M4.500 17.500h.01', quote: 'M5 5v14M10 8h10M10 12h10M10 16h6',
@@ -60,6 +60,12 @@ export async function api(path, { method = 'GET', body, raw, signal } = {}) {
   throw new ApiError(c, r.status, j.error?.message);
 }
 export const why = e => (typeof S.err[e?.code] === 'function' ? S.err[e.code](e.message) : S.err[e?.code]) || (e instanceof ApiError ? S.err.E_SERVER : e?.say || S.err.E_SERVER);
+/* 图片先在自己的设备上缩小再上传，拍摄地点一类的附带信息也就不出去；读不了的照原样交给站点 */
+export async function shrink(f, most = 2560) {
+  try { const b = await createImageBitmap(f, { imageOrientation: 'from-image' }), k = Math.min(1, most / Math.max(b.width, b.height)); if (k === 1 && f.size < 4 << 20 && /^image\/(jpeg|png|webp)$/.test(f.type)) return f; const c = Object.assign(document.createElement('canvas'), { width: Math.round(b.width * k), height: Math.round(b.height * k) }), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, c.width, c.height); b.close(); return await new Promise(r => c.toBlob(r, 'image/jpeg', .95)) || f; } catch { return f; }
+}
+/* 列表里用小的一版 */
+export const small = u => u?.replace(/^(\/avatars\/[0-9a-f]{64})\.jpg$/, '$1-s.jpg');
 /* ---------- 提示与弹层 */
 let tt; export function toast(t, ms = 2600) { $('.toast')?.remove(); const e = el('div', { class: 'toast', role: 'status' }, t); document.body.append(e); requestAnimationFrame(() => e.classList.add('on')); clearTimeout(tt); tt = setTimeout(() => { e.classList.remove('on'); setTimeout(() => e.remove(), 250); }, ms); }
 /* 开着弹层时，下面的整页按不到、也走不进去 */

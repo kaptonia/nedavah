@@ -6,6 +6,7 @@ use crate::error::{self as err, Api};
 use crate::identity;
 use crate::resolve::{self, clean, find_link, Found, Miss, Work};
 use crate::web::{limit, Maybe, Me, Visitor, S};
+use crate::posts::HERE;
 use crate::App;
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::extract::{Path, State};
@@ -87,6 +88,7 @@ async fn take(app: &Arc<App>, me: &str, root: &str, u: &url::Url) -> Api<String>
 pub async fn withdraw(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<Value>> {
     let root = author_of(&app, &id).filter(|r| identity::root_of(&app, &a).as_deref() == Some(r)).ok_or_else(|| err::forbidden("not the author"))?;
     app.db.run(|c| c.execute("UPDATE works SET hidden='author' WHERE id=? AND hidden IS NULL", [&id]))?;
+    if crate::posts::is(&app, &id) && load(&app, &id).is_some_and(|r| r.hidden.as_deref() == Some("author")) { crate::posts::erase(&app, &id)? }
     app.bus.say(format!("author:{root}"), "author", json!({"root": root}));
     app.bus.say(format!("work:{id}"), "work", json!({"id": id}));
     Ok(Json(json!({})))
@@ -107,6 +109,8 @@ pub fn title(app: &App, id: &str) -> Option<String> { load(app, id).filter(|r| h
 /// The identity that verifiably published a work.
 pub fn author_of(app: &App, id: &str) -> Option<String> { load(app, id)?.author(app).map(|b| b.root) }
 impl Row { fn author(&self, app: &App) -> Option<Binding> {
+    // Published here: whoever wrote it, as long as one of their accounts is verified.
+    if self.platform == HERE { return bindings::of_root(app, self.handle.as_deref()?).into_iter().find(|b| b.state == "ok") }
     // By name alone, on a platform that gives no numbers: once the work is gone there, nobody
     // can say any more whose name it was.
     if self.by_name() && !self.v["gone"].is_null() { return None }
@@ -117,6 +121,7 @@ pub fn source(app: &App, id: &str) -> Option<(bool, Option<Binding>, i64)> { let
 /// Reads the work on its platform again. Its page here stays the same page, and whoever the
 /// platform now says published it is its author.
 pub async fn reread(app: &Arc<App>, id: &str) -> Result<(), Miss> {
+    if load(app, id).is_some_and(|r| r.platform == HERE) { return Ok(()) }
     let u = load(app, id).and_then(|r| r.v["url"].as_str().and_then(find_link)).ok_or(Miss::NotALink)?;
     let gone = || { let _ = app.db.run(|c| c.execute("UPDATE works SET gone_at=coalesce(gone_at,?1), fetched_at=?1 WHERE id=?2", params![now(), id])); Err(Miss::Gone) };
     match app.resolver.find(&u).await {
@@ -139,9 +144,12 @@ fn of_account(app: &App, p: &str, h: &str, stable: Option<&str>) -> Vec<Value> {
     v.iter().map(|r| brief(app, r)).collect()
 }
 
+/// Where an author publishes: their verified accounts, and here.
+fn places(app: &App, root: &str) -> Vec<(String, String, Option<String>)> { bindings::of_root(app, root).into_iter().filter(|b| b.state == "ok").map(|b| (b.platform, b.handle, b.stable)).chain([(HERE.to_string(), root.to_string(), Some(root.to_string()))]).collect() }
+
 /// An author's works here, the latest first.
 pub fn latest(app: &App, root: &str, n: usize) -> Vec<Value> {
-    let mut works: Vec<Value> = bindings::of_root(app, root).iter().filter(|b| b.state == "ok").flat_map(|b| of_account(app, &b.platform, &b.handle, b.stable.as_deref())).filter(|w| w["root"] == root).collect();
+    let mut works: Vec<Value> = places(app, root).iter().flat_map(|(p, h, s)| of_account(app, p, h, s.as_deref())).filter(|w| w["root"] == root).collect();
     works.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
     works.truncate(n);
     works
@@ -159,8 +167,8 @@ pub async fn stream(State(app): S, Me(a): Me, axum::extract::Query(q): axum::ext
     let mut all: HashMap<String, Value> = HashMap::new();
     // An author's own come first: what is theirs is not said again as a project's.
     for (root, _) in held.iter().filter(|x| x.1.is_none()) {
-        for b in bindings::of_root(&app, root).iter().filter(|b| b.state == "ok") {
-            let v: Vec<Row> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM works w WHERE EXISTS(SELECT 1 FROM (SELECT ?1 platform, ?2 handle, ?3 stable_id) b WHERE {}) AND hidden IS NULL AND (added_at<?4 OR added_at=?4 AND id<?5) ORDER BY added_at DESC, id DESC LIMIT 31", bindings::SAME))?; let r = s.query_map(params![b.platform, b.handle, b.stable, at, id], row)?.collect(); r })?;
+        for (p, h, s) in places(&app, root) {
+            let v: Vec<Row> = app.db.run(|c| { let mut q = c.prepare(&format!("SELECT {COLS} FROM works w WHERE EXISTS(SELECT 1 FROM (SELECT ?1 platform, ?2 handle, ?3 stable_id) b WHERE {}) AND hidden IS NULL AND (added_at<?4 OR added_at=?4 AND id<?5) ORDER BY added_at DESC, id DESC LIMIT 31", bindings::SAME))?; let r = q.query_map(params![p, h, s, at, id], row)?.collect(); r })?;
             for r in v { let w = brief(&app, &r); if w["root"] == root.as_str() { all.insert(w["id"].as_str().unwrap_or("").into(), w); } }
         }
     }
@@ -190,6 +198,7 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
     let (likes, saves) = crate::notes::counts(&app, &id);
     v["likes"] = json!(likes);
     v["saves"] = json!(saves);
+    v["post"] = crate::posts::of(&app, &id);
     v["note"] = crate::notes::of(&app, &id, &b.root, own);
     v["records"] = crate::grants::records_brief(&app, &id);
     v["grant"] = crate::grants::grant_json(&app, &id);
@@ -207,12 +216,16 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(id): Path<String>) -> Ap
     v["projects"] = json!(crate::projects::of_work(&app, &id, &b.root));
     Ok(Json(v))
 }
+pub fn topics(v: &[String]) -> Vec<String> {
+    let mut t: Vec<String> = v.iter().map(|x| clean(x.trim_start_matches('#'), 20).to_lowercase()).filter(|x| !x.is_empty()).collect();
+    let mut seen = HashSet::new(); t.retain(|x| seen.insert(x.clone())); t.truncate(8);
+    t
+}
 #[derive(Deserialize)]
 pub struct Edit { topics: Vec<String> }
 pub async fn edit(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Json<Edit>) -> Api<Json<Value>> {
     if !is_author(&app, &a, &id) { return Err(err::forbidden("not the author")) }
-    let mut t: Vec<String> = q.topics.iter().map(|x| clean(x.trim_start_matches('#'), 20).to_lowercase()).filter(|x| !x.is_empty()).collect();
-    let mut seen = HashSet::new(); t.retain(|x| seen.insert(x.clone())); t.truncate(8);
+    let t = topics(&q.topics);
     app.db.run(|c| c.execute("UPDATE works SET topics=? WHERE id=?", params![json!(t).to_string(), id]))?;
     app.bus.say(format!("work:{id}"), "work", json!({"id": id}));
     Ok(Json(json!({"topics": t})))
@@ -352,7 +365,7 @@ pub async fn recheck(app: Arc<App>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         let t = now();
-        let w: Vec<(String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT id,url FROM works WHERE source<>'reader' AND fetched_at<? ORDER BY fetched_at LIMIT 5")?; let r = s.query_map([t - 3 * 86400], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r }).unwrap_or_default();
+        let w: Vec<(String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT id,url FROM works WHERE source NOT IN ('reader','here') AND fetched_at<? ORDER BY fetched_at LIMIT 5")?; let r = s.query_map([t - 3 * 86400], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r }).unwrap_or_default();
         for (id, u) in w {
             if find_link(&u).is_none() { continue }
             match reread(&app, &id).await {

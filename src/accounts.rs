@@ -10,7 +10,6 @@ use akhuzan_market::{crypto, eth};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
-use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
@@ -195,7 +194,7 @@ pub async fn handle(State(app): S, Me(a): Me, Json(q): Json<Handle>) -> Api<Json
 
 pub async fn avatar(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
     limit(&app, &a, "image", 20)?;
-    let sha = picture_in(&app, &a, &body, 512)?;
+    let (sha, ..) = crate::pictures::take(&app, &a, body, 512).await?;
     app.db.run(|c| c.execute("UPDATE accounts SET avatar=? WHERE address=?", params![sha, a]))?;
     Ok(Json(mine(&app, &a)?))
 }
@@ -211,26 +210,6 @@ pub fn decoded(body: &[u8]) -> Api<image::DynamicImage> {
     let mut img = image::DynamicImage::from_decoder(d).map_err(|_| err::form("image"))?;
     img.apply_orientation(up);
     Ok(img)
-}
-/// Decodes, shrinks and writes the picture anew, so nothing hidden in the file is kept.
-pub fn picture_in(app: &App, by: &str, body: &[u8], side: u32) -> Api<String> {
-    let img = decoded(body)?;
-    let mut img = if img.width().max(img.height()) > side { img.thumbnail(side, side) } else { img }.to_rgba8();
-    // What is see-through turns white, not black.
-    for p in img.pixels_mut() { let a = p[3] as u32; for i in 0..3 { p[i] = ((p[i] as u32 * a + 255 * (255 - a)) / 255) as u8 } p[3] = 255 }
-    let img = image::DynamicImage::ImageRgba8(img).to_rgb8();
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img).map_err(|_| err::form("image"))?;
-    let sha = crypto::hex_encode(&crypto::sha256(&out));
-    app.db.run(|c| c.execute("INSERT INTO images VALUES(?,?,?,?,?,?) ON CONFLICT(sha) DO UPDATE SET at=excluded.at", params![sha, out, img.width(), img.height(), by, now()]))?;
-    Ok(sha)
-}
-pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
-    let sha = sha.split('.').next().unwrap_or("");
-    // A picture goes with the note that was taken down.
-    let b: Option<Vec<u8>> = app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?1 AND NOT EXISTS(SELECT 1 FROM notes n, json_each(n.pics) p WHERE n.hidden IS NOT NULL AND json_extract(p.value,'$.sha')=?1)", [sha], |r| r.get(0)).optional())?;
-    let b = b.ok_or_else(|| err::missing("picture"))?;
-    Ok(([(header::CONTENT_TYPE, if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }), (header::CACHE_CONTROL, "public, max-age=86400")], b).into_response())
 }
 
 // ---------- notices

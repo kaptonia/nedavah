@@ -2,7 +2,7 @@
 
 Creators add their own works; readers support them directly.
 
-Works stay where they were published. This site keeps links, what creators write beside them, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
+A work is a link to something published by one of the creator's verified accounts, or an article or a set of pictures published here. Videos and large files stay where they are. This site keeps links, what creators write and the pictures in it, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
 
 The site is at [nedavah.xyz](https://nedavah.xyz). The monthly contract is on Ethereum mainnet at [`0x092581F8413CA5f6A866816b0F8Aea62C99CA902`](https://etherscan.io/address/0x092581F8413CA5f6A866816b0F8Aea62C99CA902), and for trials on Sepolia at [`0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3`](https://sepolia.etherscan.io/address/0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3). It has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
 
@@ -38,6 +38,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 
 | Where | What |
 |---|---|
+| `src/works.rs`, `posts.rs`, `pictures.rs` | works linked from platforms, works published here, and the pictures in them |
 | `src/identity.rs`, `bindings.rs` | a creator's identity from the chain, and the marker on each platform |
 | `src/resolve.rs`, `fetch.rs` | reading works and profiles from public pages |
 | `src/notes.rs`, `web/js/md.js` | what a creator writes beside a work, likes and saves |

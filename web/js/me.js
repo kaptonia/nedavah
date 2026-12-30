@@ -1,4 +1,4 @@
-import { el, put, api, icon, btn, S, why, toast, empty, avatar, wears, sheet, act, errLine, clearErr, field, toggle, nameOf, short, copyKey, day, confirm, line, seg, store } from './util.js';
+import { el, put, api, icon, btn, S, why, toast, empty, avatar, wears, sheet, act, errLine, clearErr, field, toggle, nameOf, short, copyKey, day, confirm, line, seg, store, shrink } from './util.js';
 import { me, openLogin, onMe, refresh, handleInput, signOut, needKey, conf, isAdmin } from './session.js';
 import { title, go } from './main.js';
 import { row, authorRow, directory } from './home.js';
@@ -15,7 +15,7 @@ function home(host) {
 }
 function profile(host) {
   const v = me.v, h = handleInput(), n = el('input', { class: 'inp', maxlength: 30, value: v.name, name: 'name' }), b = el('textarea', { class: 'ta', rows: 4, maxlength: 500, name: 'bio' }, v.bio), f = el('input', { type: 'file', accept: 'image/*', hidden: true }), pic = el('span'), face = () => put(pic, avatar(me.v, 76)); face();
-  f.addEventListener('change', async () => { if (!f.files[0]) return; try { me.v = await api('/me/avatar', { method: 'POST', raw: true, body: f.files[0] }); face(); await refresh(); toast(S.saved2); } catch (e) { toast(e.code === 'E_FORM' ? S.me.badImage : why(e)); } });
+  f.addEventListener('change', async () => { if (!f.files[0]) return; try { me.v = await api('/me/avatar', { method: 'POST', raw: true, body: await shrink(f.files[0]) }); face(); await refresh(); toast(S.saved2); } catch (e) { toast(e.code === 'E_FORM' ? S.me.badImage : why(e)); } });
   head(host, S.me.profile, el('form', { class: 'panel', onsubmit: e => e.preventDefault() }, el('div', { class: 'avedit' }, pic, btn(S.me.change, () => f.click(), 'sm'), v.avatar && btn(S.me.noAvatar, async () => { me.v = await api('/me/avatar', { method: 'DELETE' }); face(); refresh(); }, 'ghost sm'), f), h.node, field(S.in.nick, n), field(S.me.bio, b), errLine(), el('div', { class: 'keys end' }, act(S.save, async () => { clearErr(host); if (h.value() && h.value() !== me.v.handle) me.v = await api('/me/handle', { method: 'PUT', body: { handle: h.value() } }); me.v = await api('/me', { method: 'PUT', body: { name: n.value, bio: b.value } }); await refresh(); h.again(); toast(S.saved2); }))), el('div', { class: 'box' }, line(S.me.kind, v.kind === 'words' ? S.me.kWords : S.me.kWallet), line(S.me.address, el('span', { class: 'mono' }, short(v.address)), copyKey(v.address))));
 }
 async function saves(host) {

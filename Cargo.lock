@@ -1341,6 +1341,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "url",
+ "webp",
  "zikaron",
  "zikaron-face",
  "zikaron-kit",
