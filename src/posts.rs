@@ -20,9 +20,10 @@ use url::Url;
 /// How this site is named where a work says where it was published.
 pub const HERE: &str = "nedavah";
 const CARDS: usize = 10;
+const LINKS: usize = 10;
 
 #[derive(Deserialize)]
-pub struct Write { title: String, #[serde(default)] body: String, #[serde(default)] link: Option<String>, #[serde(default)] cover: Option<String>, #[serde(default)] topics: Option<Vec<String>> }
+pub struct Write { title: String, #[serde(default)] body: String, #[serde(default)] links: Vec<String>, #[serde(default)] cover: Option<String>, #[serde(default)] topics: Option<Vec<String>> }
 
 fn author(app: &App, me: &str) -> Api<String> { identity::root_of(app, me).filter(|r| bindings::joined(app, r)).ok_or_else(|| err::coded(403, "E_NOT_AUTHOR")) }
 
@@ -38,7 +39,7 @@ async fn card(app: &Arc<App>, u: &Url) -> Api<Option<Value>> {
     }
 }
 fn whose(app: &App, c: &Value) -> Option<String> { bindings::verified(app, c["platform"].as_str()?, c["handle"].as_str(), c["stable"].as_str()).map(|b| b.root) }
-/// The address a post stands for. On a platform that says who published a thing it has to be the
+/// An address a post stands for. On a platform that says who published a thing it has to be the
 /// author's own; of any other place the page says that nobody has checked.
 async fn link(app: &Arc<App>, root: &str, text: &str) -> Api<(String, Option<Value>)> {
     let bad = || err::coded(400, "E_NOT_LINK");
@@ -67,43 +68,50 @@ fn alone(body: &str) -> Vec<String> {
     }
     v
 }
-fn kind(link: &Option<String>, first: Option<&Value>, pics: usize, body: &str) -> String {
+fn kind(link: bool, first: Option<&Value>, pics: usize, body: &str) -> String {
     let said = body.lines().filter(|l| { let l = l.trim(); !l.starts_with("https://") && !l.contains("](pic:") }).map(|l| l.chars().count()).sum::<usize>();
     let of = |c: &Value| c["kind"].as_str().unwrap_or("link").to_string();
     match (link, first) {
-        (Some(_), Some(c)) => of(c),
-        (Some(_), None) => "link".into(),
-        (None, Some(c)) if said < 300 && pics == 0 => of(c),
+        (true, Some(c)) => of(c),
+        (true, None) => "link".into(),
+        (false, Some(c)) if said < 300 && pics == 0 => of(c),
         // A set of pictures has no more to say than a line or two to each.
         _ if said < 50 * pics => "pictures".into(),
         _ => "article".into(),
     }
 }
 
-struct Ready { title: String, body: String, pics: Vec<Value>, link: Option<String>, cover: Option<String>, cards: Value, kind: String, thumb: Option<String> }
+struct Ready { title: String, body: String, pics: Vec<Value>, links: Vec<String>, cover: Option<String>, cards: Value, kind: String, thumb: Option<String> }
 async fn ready(app: &Arc<App>, root: &str, q: &Write, old: &Value) -> Api<Ready> {
     let title = clean(&q.title, 140);
     if title.is_empty() { return Err(err::coded(422, "E_NO_TITLE")) }
     let (body, pics) = notes::settle(app, &q.body)?;
-    let given = q.link.as_deref().map(str::trim).filter(|l| !l.is_empty());
-    if body.trim().is_empty() && given.is_none() { return Err(err::coded(422, "E_EMPTY")) }
+    let given: Vec<String> = q.links.iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if given.len() > LINKS { return Err(err::coded(422, "E_LINKS")) }
+    if body.trim().is_empty() && given.is_empty() { return Err(err::coded(422, "E_EMPTY")) }
     let cover = q.cover.clone().filter(|c| !c.is_empty());
     if cover.as_ref().is_some_and(|c| !pictures::is(app, c)) { return Err(err::coded(422, "E_PICTURE_GONE")) }
-    let (link, main) = match given { Some(l) => { let (l, c) = link(app, root, l).await?; (Some(l), c) } None => (None, None) };
-    let mut cards = Map::new();
-    if let (Some(l), Some(c)) = (&link, &main) { cards.insert(l.clone(), c.clone()); }
+    let read: Vec<Api<(String, Option<Value>)>> = stream::iter(given).map(|l| async move { link(app, root, &l).await }).buffered(4).collect().await;
+    let (mut links, mut cards, mut main) = (vec![], Map::new(), None);
+    for (i, x) in read.into_iter().enumerate() {
+        let (l, c) = x?;
+        if links.contains(&l) { continue }
+        if i == 0 { main = c.clone() }
+        if let Some(c) = c { cards.insert(l.clone(), c); }
+        links.push(l);
+    }
     let at: Vec<String> = alone(&body).into_iter().filter(|l| Url::parse(l).is_ok_and(|u| !matches!(resolve::target(&u), None | Some(Target::Web(_))))).take(CARDS).collect();
     // One that cannot be read now keeps what was read of it before, or stays a plain address.
     let read: Vec<(String, Option<Value>)> = stream::iter(at).map(|l| async move { let c = match Url::parse(&l) { Ok(u) => tokio::time::timeout(Duration::from_secs(10), card(app, &u)).await.ok().and_then(|c| c.ok()).flatten(), Err(_) => None }; (l, c) }).buffered(4).collect().await;
     let mut first = main;
     for (l, c) in read { if let Some(c) = c.or_else(|| old.get(&l).cloned()) { if first.is_none() { first = Some(c.clone()) } cards.insert(l, c); } }
-    let kind = kind(&link, first.as_ref(), pics.len(), &body);
+    let kind = kind(!links.is_empty(), first.as_ref(), pics.len(), &body);
     let thumb = cover.as_ref().map(|c| format!("/avatars/{c}.jpg")).or_else(|| if pics.is_empty() { first.and_then(|c| c["thumb"].as_str().map(str::to_string)) } else { None });
-    Ok(Ready { title, body, pics, link, cover, cards: Value::Object(cards), kind, thumb })
+    Ok(Ready { title, body, pics, links, cover, cards: Value::Object(cards), kind, thumb })
 }
 fn keep(app: &App, id: &str, root: &str, r: &Ready) -> Api<()> {
     if r.body.trim().is_empty() { app.db.run(|c| c.execute("DELETE FROM notes WHERE work=? AND hidden IS NULL", [id]))?; } else { notes::put(app, id, root, &r.body, &r.pics)?; }
-    app.db.run(|c| c.execute("INSERT INTO posts(work,link,cover,cards) VALUES(?1,?2,?3,?4) ON CONFLICT(work) DO UPDATE SET link=?2, cover=?3, cards=?4", params![id, r.link, r.cover, r.cards.to_string()]))?;
+    app.db.run(|c| c.execute("INSERT INTO posts(work,links,cover,cards) VALUES(?1,?2,?3,?4) ON CONFLICT(work) DO UPDATE SET links=?2, cover=?3, cards=?4", params![id, json!(r.links).to_string(), r.cover, r.cards.to_string()]))?;
     Ok(())
 }
 pub async fn make(State(app): S, Me(a): Me, Json(q): Json<Write>) -> Api<Json<Value>> {
@@ -144,14 +152,14 @@ pub async fn look(State(app): S, Me(a): Me, Json(q): Json<Look>) -> Api<Json<Val
 pub fn is(app: &App, id: &str) -> bool { app.db.run(|c| c.query_row("SELECT 1 FROM posts WHERE work=?", [id], |_| Ok(())).optional()).ok().flatten().is_some() }
 fn host(l: &str) -> Option<String> { Url::parse(l).ok()?.host_str().map(|h| h.trim_start_matches("www.").to_string()) }
 fn shown(app: &App, c: &Value) -> Value { json!({"url": c["url"], "platform": c["platform"], "kind": c["kind"], "title": c["title"], "author": c["author"], "thumb": c["thumb"], "root": whose(app, c)}) }
-fn load(app: &App, id: &str) -> (Option<String>, Option<String>, Value) {
-    app.db.run(|c| c.query_row("SELECT link,cover,cards FROM posts WHERE work=?", [id], |r| Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default()))).optional()).ok().flatten().unwrap_or_default()
+fn load(app: &App, id: &str) -> (Vec<String>, Option<String>, Value) {
+    app.db.run(|c| c.query_row("SELECT links,cover,cards FROM posts WHERE work=?", [id], |r| Ok((serde_json::from_str(&r.get::<_, String>(0)?).unwrap_or_default(), r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default()))).optional()).ok().flatten().unwrap_or_default()
 }
 /// What the work's page shows beside the text.
 pub fn of(app: &App, id: &str) -> Value {
     if !is(app, id) { return Value::Null }
-    let (link, cover, cards) = load(app, id);
-    json!({"link": link, "host": link.as_deref().and_then(host), "cover": cover, "cards": cards.as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), shown(app, c))).collect::<Map<_, _>>())})
+    let (links, cover, cards) = load(app, id);
+    json!({"links": links, "cover": cover, "cards": cards.as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), shown(app, c))).collect::<Map<_, _>>())})
 }
 /// Taken off by its author, a post is gone: this is the only place it was.
 pub fn erase(app: &App, id: &str) -> rusqlite::Result<()> {
@@ -168,13 +176,12 @@ mod tests {
     #[test]
     fn kinds_follow_what_is_in_it() {
         let v = json!({"kind": "video"});
-        let l = Some("https://example.org/a.zip".to_string());
-        assert_eq!(kind(&l, None, 3, ""), "link");
-        assert_eq!(kind(&l, Some(&v), 0, ""), "video");
-        assert_eq!(kind(&None, Some(&v), 0, "https://youtu.be/abc"), "video");
-        assert_eq!(kind(&None, None, 1, &"字".repeat(60)), "article");
-        assert_eq!(kind(&None, None, 2, "两张图\n![长长的图注](pic:0123456789abcdef)"), "pictures");
-        assert_eq!(kind(&None, Some(&v), 2, &"字".repeat(400)), "article");
-        assert_eq!(kind(&None, None, 0, "短文"), "article");
+        assert_eq!(kind(true, None, 3, ""), "link");
+        assert_eq!(kind(true, Some(&v), 0, ""), "video");
+        assert_eq!(kind(false, Some(&v), 0, "https://youtu.be/abc"), "video");
+        assert_eq!(kind(false, None, 1, &"字".repeat(60)), "article");
+        assert_eq!(kind(false, None, 2, "两张图\n![长长的图注](pic:0123456789abcdef)"), "pictures");
+        assert_eq!(kind(false, Some(&v), 2, &"字".repeat(400)), "article");
+        assert_eq!(kind(false, None, 0, "短文"), "article");
     }
 }

@@ -25,6 +25,8 @@ impl Db {
         for (table, column, kind) in [("shops", "panel", "TEXT")] {
             if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"))?.exists([])? { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?; }
         }
+        // A post once stood for one address; now for several.
+        if c.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name='link'")?.exists([])? { c.execute_batch("BEGIN; ALTER TABLE posts ADD COLUMN links TEXT NOT NULL DEFAULT '[]'; UPDATE posts SET links=json_array(link) WHERE link IS NOT NULL; ALTER TABLE posts DROP COLUMN link; COMMIT;")?; }
         Ok(Db(Mutex::new(c)))
     }
     /// Runs `f` with the connection.
@@ -86,9 +88,9 @@ CREATE TABLE IF NOT EXISTS works(
   gone_at INTEGER, hidden TEXT);
 CREATE INDEX IF NOT EXISTS works_account ON works(platform, handle);
 -- What an author published here: a work whose platform is `nedavah` and whose handle is the author's
--- identity. Its text and pictures are its note; `link` is an outside address it stands for, `cards`
+-- identity. Its text and pictures are its note; `links` are outside addresses it stands for, `cards`
 -- what the platforms say of the videos and the like it points to.
-CREATE TABLE IF NOT EXISTS posts(work TEXT PRIMARY KEY, link TEXT, cover TEXT, cards TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS posts(work TEXT PRIMARY KEY, links TEXT NOT NULL DEFAULT '[]', cover TEXT, cards TEXT NOT NULL DEFAULT '{}');
 -- "This came from that": said by whoever, shown side by side, judged by nobody.
 CREATE TABLE IF NOT EXISTS links(kind TEXT NOT NULL, work TEXT NOT NULL, other TEXT NOT NULL, by_account TEXT NOT NULL, by_author INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY(kind,work,other));
 -- An original that is not on this site: its address only.
