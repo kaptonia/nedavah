@@ -2,7 +2,7 @@
    works：站上公开的目录，每件有 id、root（作者）、authorName、title、line、topics、kind、platform、published、added
    at：   这台设备上知道的事
      now 秒，day 日期，dice 这台设备的骰子，size 要几件
-     rule {yes, no, kinds} 读者写的兴趣；seen [[作品, 时刻, 作者, 主题]] 打开过的；not [作品] 说过不感兴趣的
+     rule {yes, no, kinds} 读者写的兴趣：想看的只对标题、简介和主题，不对作者的名字；不看的也对名字；seen [[作品, 时刻, 作者, 主题]] 打开过的；not [作品] 说过不感兴趣的
      subs [{root, project}] 订阅的作者与项目；supports [作者] 单次支持过的；saves、likes [作品] 自己收藏、点赞的
      authors [{root, name, backs}] 站上的作者，backs 是他公开支持的人；projects [{id, root, works}] 项目
    交回排好的 [{id, why}]。why 是写在作品下面的理由：一句话，或 [种类, 对象]。
@@ -10,7 +10,7 @@
 export function rank(works, at) {
   const DAY = 86400, { now, day, dice, size, rule } = at, by = w => w.root || w.platform + ':' + (w.handle || w.id);
   const roll = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
-  const hidden = new Set(at.not), opened = new Set(at.seen.map(s => s[0])), hay = w => [w.title, w.line || '', (w.topics || []).join(' '), w.authorName || '', w.handle || ''].join(' ').toLowerCase();
+  const hidden = new Set(at.not), opened = new Set(at.seen.map(s => s[0])), says = w => [w.title, w.line || '', (w.topics || []).join(' ')].join(' ').toLowerCase(), hay = w => says(w) + ' ' + [w.authorName || '', w.handle || ''].join(' ').toLowerCase();
   const pool = works.filter(w => !hidden.has(w.id) && !rule.no.some(x => fits(x, hay(w)))), age = w => Math.max(0, now - (w.published || w.added)) / DAY;
 
   /* 一、订阅的：每位作者、每个项目每天都有一件，没看过的先来，新的先来；都看过了，就轮一件旧的 */
@@ -28,7 +28,7 @@ export function rank(works, at) {
   for (const [, when, who, topics] of at.seen) { const f = .5 ** ((now - when) / DAY / 14); habit.set(who, (habit.get(who) || 0) + f); for (const t of topics || []) like(t, .3 * f, 'seenTopic'); }
   const good = [];
   for (const w of pool) {
-    let s = 0, why = null, most = 0; const add = (n, k) => { if (n > 0) { s += n; if (n > most) { most = n; why = k; } } }, text = hay(w);
+    let s = 0, why = null, most = 0; const add = (n, k) => { if (n > 0) { s += n; if (n > most) { most = n; why = k; } } }, text = says(w);
     let best = 0, said; for (const x of rule.yes) { const f = fits(x, text); if (f > best) { best = f; said = x; } } add(best * 3, ['said', said]);
     if (rule.kinds.includes(w.kind)) { if (rule.yes.length) s += .8; else add(1.2, ['kind', w.kind]); }
     if (near.has(w.root)) add(2, at.subs.some(x => x.root === w.root && !x.project) ? ['sub', w.root] : ['support', w.root]); else if (via.has(w.root)) add(1.6, ['via', via.get(w.root)]);
