@@ -18,7 +18,7 @@ const HOSTS: &[&str] = &[
     "soundcloud.com", "www.pixiv.net", "substack.com",
 ];
 
-const FACES: &[&str] = &["yt3.googleusercontent.com", "yt3.ggpht.com", "avatars.githubusercontent.com", "i1.sndcdn.com", "substackcdn.com"];
+const FACES: &[&str] = &["yt3.googleusercontent.com", "yt3.ggpht.com", "avatars.githubusercontent.com", "i1.sndcdn.com", "substackcdn.com", "i.ytimg.com"];
 
 pub struct Page {
     pub status: u16,

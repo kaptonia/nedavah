@@ -1,9 +1,10 @@
-//! The picture a link to somebody's page carries where it is posted: their name, handle and face,
-//! and a row of blocks worked out from who they are, so that no two people have the same.
+//! The picture a link carries where it is posted. Somebody's page: their name, handle and face. A
+//! work or a project: its title, whose it is, and its cover when it has one. Each has a row of
+//! blocks worked out from what it is, so that no two are the same.
 use crate::db::now;
 use crate::error::{self as err, Api};
 use crate::web::{limit, Visitor, S};
-use crate::{accounts, bindings, identity, works, App};
+use crate::{accounts, bindings, company, grants, identity, projects, works, App};
 use ab_glyph::{Font, FontRef, GlyphId, OutlineCurve, VariableFont};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::extract::{Extension, Path, State};
@@ -131,13 +132,13 @@ fn mark() -> &'static (Vec<(P, P)>, f32) {
 }
 const SEAL: &str = "M12 3l2.300 1.700 2.900-.1.800 2.700 2.300 1.700-1 2.700 1 2.700-2.300 1.700-.8 2.700-2.900-.1L12 21l-2.300-1.700-2.900.1-.8-2.700-2.300-1.700 1-2.700-1-2.700L6 7.300l.8-2.700 2.900.1zM8.700 12.200l2.300 2.300 4.300-4.600";
 
-/// Everyone's own row of blocks, from left to right along the foot of the sheet.
-fn blocks(s: &mut Sheet, key: &str) {
+/// Everyone's own row of blocks, from left to right along the foot of the sheet. Under a cover the
+/// row is as wide as the cover, and the first one is a full tile like the rest.
+fn blocks(s: &mut Sheet, key: &str, u: f32, full: bool) {
     let h = sha256(format!("nedavah.card/1\n{key}").as_bytes());
-    let u = 84.0f32;
     for i in 0..6 {
         let (a, b, x, y) = (usize::from(h[2 * i]), usize::from(h[2 * i + 1]), W as f32 - (6 - i) as f32 * u, H as f32 - u);
-        let bare = i == 0;
+        let bare = i == 0 && !full;
         let (kind, turn, f) = (if bare { [1, 2, 3][a % 3] } else { a % 6 }, if bare { 0 } else { (b >> 2) % 4 }, 1 + b % 5);
         if !bare {
             let mut g = (f + 2 + (a >> 4) % 3) % 6;
@@ -217,13 +218,18 @@ fn short(f: &Face, t: &str, size: f32, gap: f32, most: f32) -> String {
     while o.len() > 1 && f.width(&o.iter().collect::<String>(), size, gap) + f.wide('…', size) > most { o.pop(); }
     o.iter().collect::<String>().trim_end().to_string() + "…"
 }
-/// Two lines at most. A word stays whole, Chinese breaks anywhere but before a closing mark.
-fn wrapped(f: &Face, t: &str, size: f32, most: f32) -> Vec<String> {
+/// So many lines at most. A word stays whole unless it is wider than a line, Chinese breaks
+/// anywhere but before a closing mark.
+fn wrapped(f: &Face, t: &str, size: f32, most: f32, rows: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut word = String::new();
     let han = |c: char| ('\u{2e80}'..='\u{9fff}').contains(&c) || ('\u{ac00}'..='\u{d7ff}').contains(&c) || ('\u{f900}'..='\u{ffef}').contains(&c);
     let closing = |c: char| "，。、！？；：）」』》】…·,.!?;:)".contains(c);
     let put = |w: &str, lines: &mut Vec<String>| {
+        if f.width(w.trim(), size, 0.0) > most {
+            for c in w.chars() { let last = lines.last_mut().expect("a line"); if !last.is_empty() && f.width(&format!("{last}{c}"), size, 0.0) > most { lines.push(c.into()) } else { last.push(c) } }
+            return;
+        }
         let last = lines.last_mut().expect("a line");
         if !last.is_empty() && f.width(&(last.clone() + w.trim_end()), size, 0.0) > most { lines.push(w.trim_start().into()) } else { last.push_str(w) }
     };
@@ -233,7 +239,7 @@ fn wrapped(f: &Face, t: &str, size: f32, most: f32) -> Vec<String> {
         word.push(c);
     }
     put(&word, &mut lines);
-    if lines.len() > 2 { let rest = lines[1..].concat(); lines.truncate(1); lines.push(short(f, &rest, size, 0.0, most)) }
+    if lines.len() > rows { let rest = lines[rows - 1..].concat(); lines.truncate(rows - 1); lines.push(short(f, &rest, size, 0.0, most)) }
     lines.into_iter().map(|l| short(f, l.trim(), size, 0.0, most)).filter(|l| !l.is_empty()).collect()
 }
 
@@ -258,15 +264,50 @@ fn who(app: &App, id: &str) -> Option<Who> {
     if !id.starts_with("u-") || c["handle"].is_null() || c["off"] == true { return None }
     Some(Who { name: text(&c["name"]).unwrap_or_default(), handle: text(&c["handle"]), bio: works::bio(app, &key), verified: false, on: vec![], face: text(&c["avatar"]).map(|a| format!("/avatars/{a}.jpg")), key })
 }
-fn tag(w: &Who) -> String { hex_encode(&sha256(format!("1{}", json!(w)).as_bytes())[..5]) }
-pub fn address(app: &App, id: &str) -> Option<String> { who(app, id).map(|w| format!("{}/cards/{id}.png?v={}", app.cfg.origin, tag(&w))) }
 
-fn draw(w: &Who, face: Option<image::RgbImage>) -> anyhow::Result<Vec<u8>> {
+fn sheet(key: &str, u: f32, full: bool) -> Sheet {
     let mut s = Sheet(vec![[255.0; 3]; W * H]);
-    let [thin, mid, thick] = faces();
-    blocks(&mut s, &w.key);
+    blocks(&mut s, key, u, full);
     let (m, h) = mark();
     s.fill(&placed(m, 44.0 / h, 84.0, 502.0), BROWN);
+    s
+}
+fn seal(s: &mut Sheet, size: f32, x: f32, mid: f32) { let k = size / 24.0; s.stroke(&placed(&path(SEAL), k, x, mid - size / 2.0), 1.9 * k, EDGE) }
+/// A round face, or the first letter of the name on the ground the pages give this key (util.js, avatar).
+fn round(s: &mut Sheet, (cx, cy, r): (f32, f32, f32), face: Option<&image::RgbImage>, key: &str, name: &str) {
+    match face {
+        Some(i) => {
+            let (x0, y0, n) = ((cx - r) as i32, (cy - r) as i32, i.width() as i32 - 1);
+            s.disc(cx, cy, r + 2.0, |_, _| rgb(0xe2dcd3));
+            s.disc(cx, cy, r, |x, y| { let p = i.get_pixel((x - x0).clamp(0, n) as u32, (y - y0).clamp(0, n) as u32); [p[0].into(), p[1].into(), p[2].into()] })
+        }
+        None => {
+            let g = key.encode_utf16().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c.into())) % 6;
+            s.disc(cx, cy, r, |_, _| GROUNDS[g as usize]);
+            let (f, l, size) = (&faces()[2], name.trim_start_matches('@').chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), r * 0.88);
+            write(s, f, &l, size, 0.0, cx - f.width(&l, size, 0.0) / 2.0, cy + size * 0.364, rgb(0x5b3d14));
+        }
+    }
+}
+/// Small words with a dot between them, as many as fit before `end`.
+fn facts(s: &mut Sheet, v: &[String], size: f32, mut x: f32, y: f32, end: f32) {
+    let f = &faces()[0];
+    for (i, p) in v.iter().filter_map(|p| writable(p)).enumerate() {
+        if x + 40.0 + f.width(&p, size, 0.0) > end { break }
+        if i > 0 { s.disc(x + 18.0, y - 10.0, 2.6, |_, _| EDGE); x += 36.0 }
+        x = write(s, f, &p, size, 0.0, x, y, INK3);
+    }
+}
+fn png(s: &Sheet) -> anyhow::Result<Vec<u8>> {
+    let mut img = image::RgbImage::new(W as u32, H as u32);
+    for (p, c) in img.pixels_mut().zip(&s.0) { *p = image::Rgb(c.map(|v| v.round().clamp(0.0, 255.0) as u8)) }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+fn draw(w: &Who, face: Option<image::RgbImage>) -> anyhow::Result<Vec<u8>> {
+    let mut s = sheet(&w.key, 84.0, false);
+    let [thin, mid, thick] = faces();
     // The name: smaller when long, cut when longer still. A name in a script these fonts lack gives way to the handle.
     let handle = w.handle.as_ref().map(|h| format!("@{h}"));
     let (name, under) = match writable(&w.name) { Some(n) => (n, handle), None => (handle.unwrap_or_else(|| format!("{}…{}", &w.key[..6], &w.key[38..])), None) };
@@ -275,40 +316,109 @@ fn draw(w: &Who, face: Option<image::RgbImage>) -> anyhow::Result<Vec<u8>> {
     while size > 48.0 && thick.width(&name, size, -0.02 * size) > room { size -= 2.0 }
     let name = short(thick, &name, size, -0.02 * size, room);
     let x = write(&mut s, thick, &name, size, -0.02 * size, 84.0, 164.0, INK);
-    if w.verified { let k = 50.0 / 24.0; s.stroke(&placed(&path(SEAL), k, x + 14.0, 164.0 - size * 0.36 - 25.0), 1.9 * k, EDGE) }
+    if w.verified { seal(&mut s, 50.0, x + 14.0, 164.0 - size * 0.36) }
     let mut y = 164.0;
     if let Some(h) = under { y += 58.0; write(&mut s, mid, &short(mid, &h, 36.0, 0.0, 640.0), 36.0, 0.0, 84.0, y, LINK); }
-    if let Some(b) = w.bio.as_deref().and_then(writable) { y += 26.0; for l in wrapped(thin, &b, 30.0, 640.0) { y += 47.0; write(&mut s, thin, &l, 30.0, 0.0, 84.0, y, INK2); } y += 18.0 } else { y += 16.0 }
-    let mut x = 84.0;
-    for (i, p) in w.on.iter().filter_map(|p| writable(p)).enumerate() {
-        if x + 40.0 + thin.width(&p, 26.0, 0.0) > 740.0 { break }
-        if i > 0 { s.disc(x + 18.0, y + 38.0, 2.6, |_, _| EDGE); x += 36.0 }
-        x = write(&mut s, thin, &p, 26.0, 0.0, x, y + 48.0, INK3);
-    }
-    let (cx, cy, r) = (966.0, 234.0, 150.0);
-    match face {
-        Some(i) => { s.disc(cx, cy, r + 2.0, |_, _| rgb(0xe2dcd3)); s.disc(cx, cy, r, |x, y| { let p = i.get_pixel((x - 816).clamp(0, 299) as u32, (y - 84).clamp(0, 299) as u32); [p[0].into(), p[1].into(), p[2].into()] }) }
-        None => {
-            // The same ground the pages give this account (util.js, avatar).
-            let g = w.key.encode_utf16().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c.into())) % 6;
-            s.disc(cx, cy, r, |_, _| GROUNDS[g as usize]);
-            let l = name.trim_start_matches('@').chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            write(&mut s, thick, &l, 132.0, 0.0, cx - thick.width(&l, 132.0, 0.0) / 2.0, cy + 48.0, rgb(0x5b3d14));
-        }
-    }
-    let mut img = image::RgbImage::new(W as u32, H as u32);
-    for (p, c) in img.pixels_mut().zip(&s.0) { *p = image::Rgb(c.map(|v| v.round().clamp(0.0, 255.0) as u8)) }
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png)?;
-    Ok(out.into_inner())
+    if let Some(b) = w.bio.as_deref().and_then(writable) { y += 26.0; for l in wrapped(thin, &b, 30.0, 640.0, 2) { y += 47.0; write(&mut s, thin, &l, 30.0, 0.0, 84.0, y, INK2); } y += 18.0 } else { y += 16.0 }
+    facts(&mut s, &w.on, 26.0, 84.0, y + 48.0, 740.0);
+    round(&mut s, (966.0, 234.0, 150.0), face.as_ref(), &w.key, &name);
+    png(&s)
 }
-/// A face as the pages show it: one kept here, or the platform's own.
-async fn face(app: &App, at: &str) -> Option<image::RgbImage> {
-    let b = if let Some(f) = at.strip_prefix("/avatars/") { let sha = f.split('.').next()?.to_string(); app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha], |r| r.get::<_, Vec<u8>>(0))).ok()? } else { app.resolver.net.picture(&url::Url::parse(at).ok()?, 4 << 20).await.ok()? };
+
+/// A work or a project. `line` stands under the title when there is no cover.
+#[derive(Clone, serde::Serialize)]
+struct Piece { key: String, title: String, line: Option<String>, by: String, root: String, verified: bool, face: Option<String>, facts: Vec<String>, cover: Option<String> }
+/// `w-…-zh` and `w-…-en` are a work, `p-…-zh` and `p-…-en` a project.
+fn piece(app: &App, id: &str) -> Option<Piece> {
+    let text = |v: &Value| v.as_str().map(str::to_string).filter(|s| !s.is_empty());
+    let (id, zh) = if let Some(i) = id.strip_suffix("-zh") { (i, true) } else { (id.strip_suffix("-en")?, false) };
+    let whose = |root: &str| { let a = works::author_json(app, root); let handle = text(&a["here"][0]["handle"]).map(|h| format!("@{h}")); (text(&a["name"]).filter(|n| writable(n).is_some()).or(handle).unwrap_or_else(|| format!("{}…{}", &root[..6], &root[38..])), text(&a["avatar"])) };
+    if let Some(i) = id.strip_prefix("w-") {
+        let w = works::cards(app, &[i.to_string()]).remove(i)?;
+        let (root, title) = (text(&w["root"])?, text(&w["title"])?);
+        // A repository's title is its name and what it says of itself.
+        let (title, about) = match title.split_once(": ") { Some((n, a)) if w["kind"] == "repo" => (n.to_string(), Some(a.to_string())), _ => (title, None) };
+        let cover = text(&w["thumb"]).or_else(|| text(&w["picture"]));
+        let n = grants::records_brief(app, i)["ok"].as_i64().unwrap_or(0);
+        let mut facts = vec![platform(w["platform"].as_str()?, w["handle"].as_str().unwrap_or(""))];
+        // Beside a cover there is room for one of the two.
+        if cover.is_none() || n == 0 { if let Some(t) = w["published"].as_i64() { facts.push(accounts::iso(t)[..10].into()) } }
+        if n > 0 { facts.push(if zh { format!("{n} 个版本已核验") } else { format!("{n} version{} verified", if n == 1 { "" } else { "s" }) }) }
+        let (by, face) = whose(&root);
+        writable(&title)?;
+        return Some(Piece { key: i.into(), title, line: text(&w["line"]).or(about), by, root, verified: true, face, facts, cover });
+    }
+    let i = id.strip_prefix("p-")?;
+    projects::title(app, i)?;
+    let p = projects::brief_of(app, i)?;
+    let (root, title, n) = (text(&p["root"])?, text(&p["title"])?, projects::size(app, i));
+    let mut facts = vec![if zh { "项目" } else { "Project" }.to_string()];
+    if n > 0 { facts.push(if zh { format!("{n} 件作品") } else { format!("{n} work{}", if n == 1 { "" } else { "s" }) }) }
+    // A company's project is told as the company's, where companies are shown.
+    let firm = text(&p["company"]["address"]).filter(|_| app.cfg.companies).and_then(|a| Some((company::title(app, &a)?, a)));
+    let ((by, face), root, verified) = match firm { Some((n, a)) => ((n, None), a, false), None => (whose(&root), root, true) };
+    writable(&title)?;
+    Some(Piece { key: i.into(), title, line: text(&p["about"]).and_then(|a| a.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)), by, root, verified, face, facts, cover: text(&p["cover"]) })
+}
+fn draw_piece(w: &Piece, face: Option<image::RgbImage>, cover: Option<image::RgbImage>) -> anyhow::Result<Vec<u8>> {
+    let [thin, _, thick] = faces();
+    let title = writable(&w.title).unwrap_or_default();
+    let by = writable(&w.by).unwrap_or_default();
+    if let Some(c) = cover {
+        // Two halves: the words, and the cover from edge to edge on its row of blocks.
+        let mut s = sheet(&w.key, 100.0, true);
+        for (x, y, p) in c.enumerate_pixels() { s.0[y as usize * W + 600 + x as usize] = [p[0].into(), p[1].into(), p[2].into()] }
+        // A little smaller when that saves a line with a single letter on it.
+        let size = [50.0, 48.0, 46.0, 44.0].into_iter().find(|z| wrapped(thick, &title, *z, 456.0, 9).len() <= 2).unwrap_or(50.0);
+        for (i, l) in wrapped(thick, &title, size, 456.0, 4).iter().enumerate() { write(&mut s, thick, l, size, -0.5, 84.0, 126.0 + 1.3 * size * i as f32, INK); }
+        round(&mut s, (120.0, 394.0, 36.0), face.as_ref(), &w.root, &by);
+        let by = short(thick, &by, 30.0, 0.0, if w.verified { 326.0 } else { 366.0 });
+        let x = write(&mut s, thick, &by, 30.0, 0.0, 174.0, 387.0, INK);
+        if w.verified { seal(&mut s, 30.0, x + 10.0, 377.0) }
+        facts(&mut s, &w.facts, 24.0, 174.0, 422.0, 580.0);
+        return png(&s);
+    }
+    let mut s = sheet(&w.key, 84.0, false);
+    // One line, as large as it goes; a longer title takes up to three smaller ones.
+    let mut size = 72.0;
+    while size > 56.0 && thick.width(&title, size, -0.02 * size) > 760.0 { size -= 2.0 }
+    let mut y = 154.0;
+    if thick.width(&title, size, -0.02 * size) <= 760.0 { write(&mut s, thick, &title, size, -0.02 * size, 84.0, y, INK); } else {
+        for (i, l) in wrapped(thick, &title, 50.0, 760.0, 3).iter().enumerate() { y = 128.0 + 64.0 * i as f32; write(&mut s, thick, l, 50.0, -0.5, 84.0, y, INK); }
+    }
+    if let Some(l) = w.line.as_deref().and_then(writable) { y += 26.0; for l in wrapped(thin, &l, 30.0, 760.0, 2) { y += 45.0; write(&mut s, thin, &l, 30.0, 0.0, 84.0, y, INK2); } }
+    round(&mut s, (1024.0, 176.0, 92.0), face.as_ref(), &w.root, &by);
+    let mut x = write(&mut s, thick, &short(thick, &by, 26.0, 0.0, 420.0), 26.0, 0.0, 84.0, 431.0, INK);
+    if w.verified { seal(&mut s, 30.0, x + 12.0, 422.0); x += 42.0 }
+    s.disc(x + 18.0, 421.0, 2.6, |_, _| EDGE);
+    facts(&mut s, &w.facts, 26.0, x + 36.0, 431.0, 1116.0);
+    png(&s)
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(untagged)]
+enum Card { Who(Who), Piece(Piece) }
+fn card(app: &App, id: &str) -> Option<Card> { if id.starts_with("a-") || id.starts_with("u-") { who(app, id).map(Card::Who) } else { piece(app, id).map(Card::Piece) } }
+fn tag(w: &Card) -> String { hex_encode(&sha256(format!("1{}", json!(w)).as_bytes())[..5]) }
+pub fn address(app: &App, id: &str) -> Option<String> { card(app, id).map(|w| format!("{}/cards/{id}.png?v={}", app.cfg.origin, tag(&w))) }
+
+/// A picture as the pages show it, one kept here or the platform's own, cut to `w` by `h`.
+async fn picture(app: &App, at: &str, w: u32, h: u32) -> Option<image::RgbImage> {
+    let mut bars = false;
+    let b = if let Some(f) = at.strip_prefix("/avatars/") { let sha = f.split('.').next()?.to_string(); app.db.run(|c| c.query_row("SELECT bytes FROM images WHERE sha=?", [sha], |r| r.get::<_, Vec<u8>>(0))).ok()? } else {
+        let get = |u: String| async move { app.resolver.net.picture(&url::Url::parse(&u).ok()?, 8 << 20).await.ok() };
+        // YouTube has a large still of many videos; the one every video has stands between black bars.
+        let large = if at.starts_with("https://i.ytimg.com/") && at.ends_with("/hqdefault.jpg") { bars = true; get(at.replace("/hqdefault.jpg", "/maxresdefault.jpg")).await } else { None };
+        match large { Some(b) => { bars = false; b } None => get(at.to_string()).await? }
+    };
     tokio::task::spawn_blocking(move || {
         let mut r = image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok()?;
-        let mut l = image::Limits::default(); l.max_image_width = Some(4096); l.max_image_height = Some(4096); r.limits(l);
-        Some(r.decode().ok()?.resize_to_fill(300, 300, image::imageops::FilterType::Lanczos3).to_rgb8())
+        let mut l = image::Limits::default(); l.max_image_width = Some(8192); l.max_image_height = Some(8192); l.max_alloc = Some(200 << 20); r.limits(l);
+        let mut i = r.decode().ok()?;
+        if bars { let t = i.width() * 9 / 16; if t < i.height() { i = i.crop_imm(0, (i.height() - t) / 2, i.width(), t) } }
+        let i = i.resize_to_fill(w, h, image::imageops::FilterType::Lanczos3).to_rgba8();
+        // What shows through is the white of the sheet.
+        Some(image::RgbImage::from_fn(w, h, |x, y| { let p = i.get_pixel(x, y); let a = u32::from(p[3]); image::Rgb([0, 1, 2].map(|k| ((u32::from(p[k]) * a + 255 * (255 - a)) / 255) as u8)) }))
     }).await.ok()?
 }
 type Kept = Mutex<HashMap<String, (String, i64, Arc<Vec<u8>>)>>;
@@ -316,20 +426,30 @@ pub async fn show(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Pat
     static KEPT: OnceLock<Kept> = OnceLock::new();
     let kept = KEPT.get_or_init(Default::default);
     let id = file.strip_suffix(".png").ok_or_else(|| err::missing("card"))?.to_lowercase();
-    let w = who(&app, &id).ok_or_else(|| err::missing("card"))?;
+    let w = card(&app, &id).ok_or_else(|| err::missing("card"))?;
     let t = tag(&w);
     let had = kept.lock().ok().and_then(|m| m.get(&id).filter(|k| k.0 == t && now() - k.1 < 86400).map(|k| k.2.clone()));
-    let b = match had {
-        Some(b) => b,
+    let (b, whole) = match had {
+        Some(b) => (b, true),
         None => {
             limit(&app, &ip, "card", 30)?;
-            let f = match &w.face { Some(a) => face(&app, a).await, None => None };
-            let b = Arc::new(tokio::task::spawn_blocking(move || draw(&w, f)).await.map_err(anyhow::Error::from)??);
-            if let Ok(mut m) = kept.lock() { if m.len() >= 100 { m.clear() } m.insert(id, (t, now(), b.clone())); }
-            b
+            let get = |at: Option<String>, w: u32, h: u32| { let app = app.clone(); async move { match at { Some(a) => { let p = picture(&app, &a, w, h).await; (p.is_some(), p) } None => (true, None) } } };
+            let (whole, b) = match w {
+                Card::Who(w) => { let (ok, f) = get(w.face.clone(), 300, 300).await; (ok, tokio::task::spawn_blocking(move || draw(&w, f)).await.map_err(anyhow::Error::from)??) }
+                Card::Piece(w) => {
+                    let (c_ok, c) = get(w.cover.clone(), 600, 530).await;
+                    let n = if c.is_some() { 72 } else { 184 };
+                    let (f_ok, f) = get(w.face.clone(), n, n).await;
+                    (c_ok && f_ok, tokio::task::spawn_blocking(move || draw_piece(&w, f, c)).await.map_err(anyhow::Error::from)??)
+                }
+            };
+            let b = Arc::new(b);
+            // One drawn without a picture it should have had is not kept.
+            if whole { if let Ok(mut m) = kept.lock() { if m.len() >= 100 { m.clear() } m.insert(id, (t, now(), b.clone())); } }
+            (b, whole)
         }
     };
-    Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")], b.as_ref().clone()).into_response())
+    Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, if whole { "public, max-age=86400" } else { "public, max-age=60" })], b.as_ref().clone()).into_response())
 }
 
 #[cfg(test)]
@@ -341,9 +461,19 @@ mod tests {
         assert_eq!(writable("עדה"), None);
         assert_eq!(writable("🌿🌿"), None);
         let f = &faces()[0];
-        let l = wrapped(f, "讲近代中国的普通人。欢迎把家里的老照片、老物件发给我看。讲近代中国的普通人。欢迎把家里的老照片、老物件发给我看。", 30.0, 640.0);
+        let l = wrapped(f, "讲近代中国的普通人。欢迎把家里的老照片、老物件发给我看。讲近代中国的普通人。欢迎把家里的老照片、老物件发给我看。", 30.0, 640.0, 2);
         assert!(l.len() == 2 && l[1].ends_with('…') && l.iter().all(|l| f.width(l, 30.0, 0.0) <= 640.0), "{l:?}");
         assert!(!l[1].starts_with(['，', '。', '、']));
+    }
+    #[test]
+    fn a_card_of_anything_can_be_drawn() {
+        for title in ["a/".to_string() + &"b".repeat(200), "一九三七年的雨季".repeat(20), "kaptonia/zikaron".into(), String::new()] {
+            let w = Piece { key: "1d2d6d884e1d19a3".into(), title, line: Some("x ".repeat(300)), by: "林".repeat(80), root: format!("0x{}", "ab".repeat(20)), verified: true, face: None, facts: vec!["GitHub".into(), "2026-09-30".into(), "12 个版本已核验".into()], cover: None };
+            for cover in [None, Some(image::RgbImage::new(600, 530))] { assert!(draw_piece(&w, None, cover).unwrap().starts_with(b"\x89PNG")); }
+        }
+        let f = &faces()[2];
+        let l = wrapped(f, &format!("ab {}", "c".repeat(60)), 50.0, 456.0, 3);
+        assert!(l.len() == 3 && l.iter().all(|l| f.width(l, 50.0, 0.0) <= 456.0), "{l:?}");
     }
     #[test]
     fn a_card_of_anybody_can_be_drawn() {

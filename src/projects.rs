@@ -40,6 +40,7 @@ fn gathered(app: &App, p: &Project) -> Vec<Value> {
     v.sort_by_key(|w| std::cmp::Reverse(w["published"].as_i64().or(w["added"].as_i64())));
     v
 }
+pub fn size(app: &App, id: &str) -> usize { load(app, id).map_or(0, |p| gathered(app, &p).len()) }
 pub fn brief_of(app: &App, id: &str) -> Option<Value> { load(app, id).filter(|p| here(app, p)).map(|p| brief(app, &p)) }
 /// `own` is for the author: with the drafts a company has yet to agree to.
 pub fn of_root(app: &App, root: &str, own: bool) -> Vec<Value> {
