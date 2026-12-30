@@ -4,7 +4,7 @@ Creators add their own works; readers support them directly.
 
 Works stay where they were published. This site keeps links, what creators write beside them, identities, a way to pay a creator directly from wallet to wallet, once or every month, discussion, end-to-end encrypted messages, and shops for the creators who want one.
 
-A prototype. It runs on a test chain; nothing is deployed. The monthly contract has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
+A prototype. The site is not open yet and runs on a test chain. The monthly contract is on Ethereum mainnet at [`0x092581F8413CA5f6A866816b0F8Aea62C99CA902`](https://etherscan.io/address/0x092581F8413CA5f6A866816b0F8Aea62C99CA902), and for trials on Sepolia at [`0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3`](https://sepolia.etherscan.io/address/0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3). It has been through three rounds of our own adversarial audit, the last two on the same bytes without a finding of high, medium or low severity; nobody outside has audited it.
 
 ## Run the sample
 

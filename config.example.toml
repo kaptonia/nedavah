@@ -33,7 +33,7 @@ registry_from = 26087229
 revocation = "0x0Af771f809358FcC2afd13Bdff98fb7cd6c9Fe42"
 book = "0x3db7c505dd25361f1a66f6c5bd96b48df27f668c"
 book_from = 26387027
-# monthly = "0x"      # contracts/src/Monthly.sol, once it is audited and deployed
+monthly = "0x092581F8413CA5f6A866816b0F8Aea62C99CA902"   # contracts/src/Monthly.sol
 
 # Shops follow Akhuzan Market and may be on three chains; each listing names the ones it takes.
 [[shops]]
