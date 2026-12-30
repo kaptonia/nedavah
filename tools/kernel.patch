@@ -1,0 +1,40 @@
+diff --git a/src/listing.rs b/src/listing.rs
+index 50ff7ea..540805a 100644
+--- a/src/listing.rs
++++ b/src/listing.rs
+@@ -331,6 +331,8 @@ pub struct Listing {
+     pub delivery: Option<String>,
+     pub delivery_sha: String,
+     pub guild_ok: bool,
++    /// Who may be drawn to judge, as signed: `(true, address)` a judge, `(false, address)` a guild.
++    pub panel: Vec<(bool, String)>,
+     /// `0x` + sha256 of the terms with what differs from chain to chain and posting to
+     /// posting taken out (`content_digest`).
+     pub content_sha: String,
+@@ -703,6 +705,18 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
+         gs.iter()
+             .any(|g| g.get("pointer").and_then(Value::as_str).is_some_and(|x| x.eq_ignore_ascii_case(&pointer)))
+     });
++    let named = |k: &str, f: &str| -> Vec<String> {
++        t.get(k)
++            .and_then(Value::as_array)
++            .into_iter()
++            .flatten()
++            .filter_map(|x| x.get(f).and_then(Value::as_str))
++            .filter_map(|s| crate::eth::parse_address(s.rsplit(':').next().unwrap_or(s)))
++            .collect()
++    };
++    let panel: Vec<(bool, String)> = named("judges", "judge").into_iter().map(|a| (true, a)).chain(named("guilds", "pointer").into_iter().map(|a| (false, a))).collect();
++    // A site that lets each seller choose asks for `*`: any judge or guild will do, so long as there is one.
++    let guild_ok = guild_ok || guild == "*" && !panel.is_empty();
+     let (market, title, description, refs) = match &goods {
+         Some(g) => {
+             let (title, description, refs) = split_goods(g);
+@@ -742,6 +756,7 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
+         delivery,
+         delivery_sha,
+         guild_ok,
++        panel,
+         content_sha: content_digest(&t, p.chain),
+         text_ok,
+         market,

@@ -1,6 +1,6 @@
 /* 小店会话里的报价：卖家写好发一张卡，自己在 Eravon 上架；上了链，买家从这张卡付款。价钱与条款只认链上的，不认卡里写的。 */
 import { el, put, api, icon, btn, S, why, sheet, empty, bones, left } from './util.js';
-import { guildLine } from './shop.js';
+import { lines } from './bench.js';
 import { buy, dealRows, facts, ladder, clauses } from './item.js';
 import { bare, sheetOf } from './goods.js';
 const kept = new Map(), shown = new Set(), read = (root, ref) => { const k = root + ref, h = kept.get(k); if (h && Date.now() - h.at < 2500) return h.p; const p = api(`/shops/${root}/offers/${ref}`); kept.set(k, { at: Date.now(), p, v: h?.v }); p.then(v => { const x = kept.get(k); if (x) x.v = v; }, () => { }); return p; };
@@ -18,7 +18,7 @@ async function open(v, mine) {
   const com = o.phases.length > 1, first = o.phases[0], links = first.listings, note = p => bare(p.delivery), { about, sheet: deal } = com ? sheetOf(o.description) : { about: o.description };
   s.draw({ body: el('div', { class: 'stack' }, el('p', { class: 'price center' }, o.price, el('small', {}, ' USDC')), about && el('p', { class: 'prewrap body' }, about),
     com && el('ol', { class: 'stages' }, o.phases.map(p => el('li', {}, el('i', {}, p.stage), el('div', {}, el('b', {}, p.title.split(' · ').at(-1)), el('small', {}, S.shop.deliver(left(p.deliveryWindow))), note(p) && el('p', {}, note(p))), el('strong', {}, p.price + ' USDC')))),
-    facts([...(deal ? dealRows(deal) : []), !com && [S.make.deliver, left(first.deliveryWindow)], [S.make.confirm, left(o.confirmWindow)], [S.shop.guildK, guildLine(o.guild)], !com && note(first) && [S.make.note, el('span', { class: 'prewrap' }, note(first)), 1], ...(com ? [] : clauses(first.delivery, o.physical ? 'goods' : 'digital'))]), el('h3', { class: 'mini' }, S.shop.refunds), ladder(o.tiers),
+    facts([...(deal ? dealRows(deal) : []), !com && [S.make.deliver, left(first.deliveryWindow)], [S.make.confirm, left(o.confirmWindow)], [S.shop.guildK, lines(o.panel), o.panel.length > 1], !com && note(first) && [S.make.note, el('span', { class: 'prewrap' }, note(first)), 1], ...(com ? [] : clauses(first.delivery, o.physical ? 'goods' : 'digital'))]), el('h3', { class: 'mini' }, S.shop.refunds), ladder(o.tiers),
     o.state === 'open' && o.short && el('p', { class: 'warnline' }, S.shop.depositLow), o.state === 'open' && o.backed && el('p', { class: 'note' }, icon('check', 15), S.shop.depositOk), o.state === 'gone' && el('p', { class: 'note' }, S.offer.st.gone)),
   foot: [btn(S.close, () => s.close()), o.order ? el('a', { class: 'btn primary', href: `/orders/${o.order.chain}/${o.order.order}` }, S.offer.order) : o.state === 'open' && !mine ? btn(com ? S.shop.buyStage(1, first.price) : S.shop.buy, () => { s.close(); buy({ links, ship: o.physical, item: { title: v.title, phases: o.phases }, stage: { ...first, title: first.title.split(' · ').at(-1) }, root: v.root }); }, 'primary', { disabled: o.short }) : null] });
 }

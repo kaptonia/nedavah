@@ -21,6 +21,10 @@ impl Db {
         let c = Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;")?;
         c.execute_batch(SCHEMA)?;
+        // What the site already keeps is brought along: a column added since then.
+        for (table, column, kind) in [("shops", "panel", "TEXT")] {
+            if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"))?.exists([])? { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?; }
+        }
         Ok(Db(Mutex::new(c)))
     }
     /// Runs `f` with the connection.
@@ -160,14 +164,15 @@ CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, talk TEXT NOT NULL, by_acc
 
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, by_account TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, rule TEXT NOT NULL, note TEXT NOT NULL, proof TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', done_at INTEGER);
 
-CREATE TABLE IF NOT EXISTS shops(root TEXT PRIMARY KEY, open INTEGER NOT NULL, guild TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', market INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+-- `guild` is what a shop had before `panel`, the judges and guilds of its choice, was kept.
+CREATE TABLE IF NOT EXISTS shops(root TEXT PRIMARY KEY, open INTEGER NOT NULL, guild TEXT NOT NULL, panel TEXT, about TEXT NOT NULL DEFAULT '', market INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 -- Items this site has taken off its shelves; they stay on the chain.
 CREATE TABLE IF NOT EXISTS items_hidden(id TEXT PRIMARY KEY, rule TEXT NOT NULL);
--- Every guild a shop has taken: its earlier orders are still read under theirs.
+-- What judges and guilds say of themselves on the registry, as last read.
+CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(address,kind));
 -- What a creator fills in the same way item after item; `main` is the default one of its kind.
 CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);
-CREATE TABLE IF NOT EXISTS shop_guilds(root TEXT NOT NULL, guild TEXT NOT NULL, PRIMARY KEY(root,guild));
 CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
 "#;

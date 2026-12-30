@@ -3,7 +3,8 @@ import { catName } from './choose.js'; import { el, put, api, icon, btn, S, LANG
 import { me, conf } from './session.js';
 import { live } from './live.js';
 import { title, go } from './main.js';
-import { pic, guildLine, guildName, ask, price } from './shop.js';
+import { pic, ask, price } from './shop.js';
+import { lines, others } from './bench.js';
 import { report } from './report.js';
 import { payHref, bare as own, sheetOf, USES, HOWS, chosen, returnsText, filesText, stagesText } from './goods.js';
 import { place, places, LANDS, pickPlace } from './places.js';
@@ -28,7 +29,7 @@ export default async function (page, root, id) {
       el('section', { class: 'sec' }, el('h2', {}, S.shop.terms), facts([!com && [S.make.deliver, left(first.deliveryWindow)], !com && [S.make.confirm, left(first.confirmWindow)], !com && own(first.delivery?.text) && [S.make.note, el('span', { class: 'prewrap' }, own(first.delivery.text)), 1],
         ...clauses(!com && first.delivery?.text, i.kind),
         i.shipFrom && [S.shop.from, place(i.shipFrom)], sends && i.duty && [S.make.duty, i.duty === 'paid' ? S.make.dutyPaid : S.make.dutyBuyer], sends && [S.shop.serves, [[...new Map((many ? i.parts : [i]).filter(p => p.freight).map(p => [p.freight.serves.join(), p.freight])).values()].map((f, _, l) => el('span', { class: 'fline' }, places(f.serves, l.length > 1 || f.serves.length > 1), el('small', {}, f.postage && f.postage !== '0' ? S.shop.postage(f.postage) : S.make.free))), i.elsewhere === 'ask' && el('span', { class: 'fline' }, S.make.elsewhere, el('small', {}, S.make.askFirst))], 1],
-        [S.shop.guildK, guildLine(v.guild)], v.guild.premiumBps && [S.shop.fees, S.shop.feesV(v.guild.premiumBps / 100, v.guild.feeBps / 100)], [S.shop.expiresK, first.listings[0].expiry.slice(0, 10)]])),
+        [S.shop.guildK, [lines(v.panel), others(v.panel) && el('small', { class: 'under' }, S.bench.self)], v.panel.length > 1], v.panel.length === 1 && v.panel[0].ours && [S.shop.fees, S.shop.feesV(v.panel[0].premiumBps / 100, v.panel[0].feeBps / 100)], [S.shop.expiresK, first.listings[0].expiry.slice(0, 10)]])),
       el('section', { class: 'sec' }, el('h2', {}, S.shop.refunds), ladder(first.tiers)),
       el('details', { class: 'proof' }, el('summary', {}, icon('link', 16), S.shop.verify, icon('down', 16)), el('div', { class: 'trail' }, i.phases.flatMap(p => p.listings.map(l => { const c = conf.shops.find(c => c.id === l.chain), tx = short(l.tx); return line(com ? p.title : c?.name || l.chain, c?.explorer ? el('a', { class: 'mono', href: `${c.explorer}/tx/${l.tx}`, target: '_blank', rel: 'noopener noreferrer' }, tx) : el('span', { class: 'mono' }, tx), copyKey(l.tx)); })), line(S.sell.key, el('span', { class: 'mono' }, short(i.seller)), copyKey(i.seller)))));
     const from = off ? null : sold || first, links = from?.listings.filter(l => l.payLink) || [], count = many ? leftOf(i.parts, picks.join('.') || '0') : i.limit ? i.limit.left : null, gone = many ? !mineOf.some(ready) : i.soldOut || count === 0, stop = gone ? S.shop.soldOut : off ? i.elsewhere === 'ask' ? S.shop.askSend(place(at)) : S.shop.noSend(place(at)) : !links.length ? S.shop.soldOut : links.every(l => l.backed === false) ? S.shop.depositLow : null, cost = from?.price;
@@ -45,7 +46,7 @@ export default async function (page, root, id) {
       el('p', { class: 'price' }, com || !cost ? price(i) : cost, el('small', {}, ' USDC'), freight && !gone && el('small', { class: 'post' }, freight.postage && freight.postage !== '0' ? S.shop.postage(freight.postage) : S.make.free)), com && el('p', { class: 'hint' }, S.shop.firstPay(first.price)), groups,
       to && to, stop ? el('p', { class: 'warnline' }, stop) : count > 0 && el('p', { class: 'hint' }, S.shop.left(count)),
       el('div', { class: 'gkeys' }, mine ? el('a', { class: 'btn full', href: `/sell/${i.kind}?edit=${encodeURIComponent(i.id)}` }, S.edit) : [btn(com ? S.shop.buyStage(1, first.price) : S.shop.buy, () => buy({ links, ship, item: sold ? { title: sold.title } : i, stage: { ...first, price: cost, stage: 1 }, root }), 'primary lg full', { disabled: !!stop }), talk && btn([icon('chat', 17), S.shop.ask], talk, 'ghost full')]),
-      el('p', { class: 'hint gfoot' }, !stop && v.guild.ours && links.every(l => l.backed) && [icon('check', 14), S.shop.depositOk, ' · '], S.shop.buySub)));
+      el('p', { class: 'hint gfoot' }, !stop && v.panel.length === 1 && v.panel[0].ours && links.every(l => l.backed) && [icon('check', 14), S.shop.depositOk, ' · '], S.shop.buySub)));
   };
   await draw(); const off = [live.topic('shop:' + root), live.on('shop', d => { if (d.root === root || !d.root) draw(true); })]; return () => off.forEach(f => f());
 }

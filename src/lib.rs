@@ -1,5 +1,6 @@
 //! Nedavah: whose work is this, and how to support them.
 pub mod accounts;
+pub mod arbiters;
 pub mod backers;
 pub mod badges;
 pub mod bindings;

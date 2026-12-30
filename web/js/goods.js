@@ -65,8 +65,8 @@ export const PARTS = 64;
 /* d：表单。
    options [{name, values}] 与 variants [{picks, price, limit, sold, pic}]：规格与每一种的价格、还能卖几件；
    freight [{to, postage}]：各档寄往哪里、运费多少；quote：只给一位买家的报价编号，只卖一单，不进店面。
-   ctx：{ lang, root, guild: {address, label}, chains, origin, name } */
-export async function pack(d, { lang = 'zh', root, guild, chains, origin, name = 'nedavah' }) {
+   ctx：{ lang, root, panel: [{kind, address, label}], chains, origin, name } */
+export async function pack(d, { lang = 'zh', root, panel, chains, origin, name = 'nedavah' }) {
   const imgs = d.images.map((f, i) => ({ path: `images/img-${i + 1}.jpg`, name: `img-${i + 1}.jpg`, sha: f.sha, data: f.data })), refs = imgs.length ? '\n\n```eravon.goods-refs/1\n' + imgs.map(f => `image ${f.sha} ${f.name}`).join('\n') + '\n```' : '', title = plain(d.title).replace(/\n/g, ' '), about = plain(d.about);
   const ladder = (d.ladder || LADDER[lang]).map(([name, pct]) => ({ name: plain(name), pct: String(pct) })), com = d.kind === 'commission', cat = com ? 'services/design' : leaf(d.category), block = (...more) => ['```akhuzan.market/1', 'item ' + d.id, 'category ' + cat, ...(com || d.category.includes('/') ? [] : ['broad 1']), ...(d.kind === 'goods' ? d.from ? ['ship-from ' + d.from] : [] : ['delivery digital']), ...more, ...(d.quote ? ['quote ' + d.quote] : []), '```'].join('\n');
   /* 块里写总数：已接的加还能接的；Eravon 那边写还能接几单 */
@@ -81,7 +81,7 @@ export async function pack(d, { lang = 'zh', root, guild, chains, origin, name =
         deliveryNote: [plain(d.note) || title, fixed(d, lang), t && sending(t, d, lang)].filter(Boolean).join('\n\n') };
     }));
   }
-  const doc = { v: 'eravon.goods.bundle/2', whole: true, from: { name, url: /^https:/.test(origin) ? origin : 'https://nedavah.example' }, chains: [...chains].sort((a, b) => a - b), token: 'USDC', candidates: [{ kind: 'guild', address: guild.address, label: guild.label.slice(0, 40) }], drafts, files: imgs.map(f => ({ path: f.path, sha256: f.sha, bytes: f.data.length })) };
+  const doc = { v: 'eravon.goods.bundle/2', whole: true, from: { name, url: /^https:/.test(origin) ? origin : 'https://nedavah.example' }, chains: [...chains].sort((a, b) => a - b), token: 'USDC', candidates: panel.map(a => ({ kind: a.kind, address: a.address, label: a.label.slice(0, 40) })), drafts, files: imgs.map(f => ({ path: f.path, sha256: f.sha, bytes: f.data.length })) };
   const json = te.encode(canon(doc)), print = await sha(json); return { name: `nedavah-${d.id}.zip`, print, data: zip([{ name: 'bundle.json', data: json }, ...imgs.map(f => ({ name: f.path, data: f.data }))]) };
 }
 /* 链上现在写的，变回一张填好的表。copy：另立一件，从零计数 */
