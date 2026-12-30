@@ -1,11 +1,11 @@
 /* 样张控制台：替人扮演 Zikaron、各平台与 Eravon。正式站没有这一页。 */
-import { el, put, api, icon, btn, S, toast, empty, bones, act, errLine, clearErr, field, short, copyKey, pname, seg, copy } from './util.js';
+import { choice } from './choose.js'; import { el, put, api, icon, btn, S, toast, empty, bones, act, errLine, clearErr, field, short, copyKey, pname, seg, copy } from './util.js';
 import { me, conf, signInWith } from './session.js';
 import { title, go } from './main.js';
 import { wallets, connect } from './wallet.js';
 const does = async (verb, o) => { try { return await api('/sample/' + verb, { method: 'POST', body: o }); } catch (e) { throw Object.assign(new Error(), { say: e.message }); } };
 const inp = (name, ph, v) => el('input', { class: 'inp', name, placeholder: ph || '', value: v || '', spellcheck: 'false', autocomplete: 'off' });
-const pick = (name, opts) => el('select', { class: 'inp', name }, opts.map(([v, t]) => el('option', { value: v }, t)));
+const pick = (name, opts) => choice('', opts, null, name);
 export default async function (page) {
   title(S.stage.title); const host = el('div', { class: 'wrap col stagepage' }); put(page, host); if (!conf.sample) return put(host, empty(S.none)); put(host, bones(3)); let tab = 'users', v; const body = el('div', { class: 'sec' });
   const load = async () => { v = await does('state', {}); }, form = (...k) => { const f = el('section', { class: 'panel' }, k, errLine()); return f; }, key = (t, f) => el('div', { class: 'keys end' }, act(t, async b => { clearErr(b.closest('.panel')); await f(); toast(S.done2); await load(); paint(); }));

@@ -177,6 +177,7 @@ pub async fn item(State(app): S, Path((root, id)): Path<(String, String)>) -> Ap
     i["backed"] = json!(known && !short);
     stage_terms(&app, &mut i);
     i["kind"] = json!(kind);
+    i["broad"] = json!(broad(&app, &id));
     // One customer of a commission in three stages leaves three orders and takes one place.
     if i["phases"].as_array().is_some_and(|p| p.len() > 1) { let n = customers(&app, &id); i["opened"] = json!(n); if let Some(max) = i["limit"]["max"].as_u64() { i["limit"] = json!({"max": max, "opened": n, "left": max.saturating_sub(n)}) } }
     i["short"] = json!(short);
@@ -201,11 +202,15 @@ pub async fn now_of(State(app): S, Me(a): Me, Path((root, id)): Path<(String, St
         v["series"] = json!(first.and_then(|r| r.l.series.as_ref()).map(|s| s.id.clone()));
         v["market"] = json!(mine.iter().any(|r| foreign(r, &root)));
         v["opened"] = json!(customers(&app, &id));
+        v["broad"] = json!(broad(&app, &id));
         if v["chains"].as_array().is_none_or(Vec::is_empty) { v["chains"] = json!(mine.iter().map(|r| r.l.chain).collect::<BTreeSet<_>>()) }
         return Ok(Json(v))
     }
     Err(err::missing("item"))
 }
+/// Whether the seller named the main category only. The market's format wants both, so the block
+/// carries the first subcategory and a line of its own that says nobody chose it.
+fn broad(app: &App, id: &str) -> bool { app.shop.all().iter().flat_map(|s| s.records.iter()).filter(|r| r.id == id).max_by_key(|r| (r.l.time, r.l.block, r.l.log_index)).and_then(|r| r.l.goods.as_deref()).is_some_and(|g| g.lines().any(|l| l == "broad 1")) }
 fn foreign(r: &derive::Rec, root: &str) -> bool { r.block.as_ref().is_some_and(|b| b.source.is_some() || b.account.as_deref().is_some_and(|a| a != root)) }
 /// Items of these keys that are no longer on the shelf: taken down, run out, or of another guild.
 fn past(app: &App, sellers: &[String], on: &[Value]) -> Vec<Value> {
