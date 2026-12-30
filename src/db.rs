@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS shops(root TEXT PRIMARY KEY, open INTEGER NOT NULL, g
 -- Items this site has taken off its shelves; they stay on the chain.
 CREATE TABLE IF NOT EXISTS items_hidden(id TEXT PRIMARY KEY, rule TEXT NOT NULL);
 -- Every guild a shop has taken: its earlier orders are still read under theirs.
+-- What a creator fills in the same way item after item; `main` is the default one of its kind.
+CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);
 CREATE TABLE IF NOT EXISTS shop_guilds(root TEXT NOT NULL, guild TEXT NOT NULL, PRIMARY KEY(root,guild));
 CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));

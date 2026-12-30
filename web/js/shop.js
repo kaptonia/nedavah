@@ -17,5 +17,5 @@ export async function front(host, a) {
   put(host, bones(2)); await draw();
 }
 /* 上架或报价之前先选类型：三类各走各的表 */
-export const pickKind = (title, done) => { const s = sheet({ title, body: el('div', { class: 'opts' }, [['goods', 'shop'], ['digital', 'file'], ['commission', 'edit']].map(([k, ic]) => el('button', { type: 'button', class: 'opt kindopt', 'data-kind': k, onclick: () => { s.close(); done(k); } }, icon(ic, 22), el('span', { class: 'v' }, el('b', {}, S.shop.kinds[k]), el('small', {}, S.sell.what[k])), icon('go', 17)))), foot: [btn(S.cancel, () => s.close()), null] }); };
+export const pickKind = (title, done, what = S.sell.what) => { const s = sheet({ title, body: el('div', { class: 'opts' }, [['goods', 'shop'], ['digital', 'file'], ['commission', 'edit']].map(([k, ic]) => el('button', { type: 'button', class: 'opt kindopt', 'data-kind': k, onclick: () => { s.close(); done(k); } }, icon(ic, 22), el('span', { class: 'v' }, el('b', {}, S.shop.kinds[k]), el('small', {}, what[k])), icon('go', 17)))), foot: [btn(S.cancel, () => s.close()), null] }); };
 export const ask = (root, address, card) => needHandle(() => import('./talks.js').then(m => m.writeShop(root, address, card)));

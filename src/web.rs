@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, badges, chat, comments, company, grants, moderation, monthly, notes, projects, shop, support, works, App};
+use crate::{accounts, badges, chat, comments, company, grants, moderation, monthly, notes, projects, shop, terms, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -179,6 +179,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/reports", post(moderation::report).get(moderation::list)).route("/reports/{id}", post(moderation::act))
         .route("/subs", get(monthly::mine).post(monthly::begin)).route("/subs/before", get(monthly::before)).route("/subs/owing", get(monthly::owing)).route("/subs/{id}", put(monthly::sent).delete(monthly::stop)).route("/subs/{id}/words", put(monthly::reword))
         .route("/shops/{root}", get(shop::show).put(shop::save))
+        .route("/shops/{root}/terms", get(terms::list).post(terms::add)).route("/shops/{root}/terms/{id}", put(terms::change).delete(terms::remove)).route("/shops/{root}/terms/{id}/main", put(terms::choose))
         .route("/shops/{root}/items/{id}", get(shop::item)).route("/shops/{root}/items/{id}/now", get(shop::now_of)).route("/shops/{root}/offers/{number}", get(shop::offer))
         .route("/shop/images", post(shop::image).layer(DefaultBodyLimit::max(9 << 20))).route("/shop/images/{sha}", get(shop::picture))
         .route("/shop/orders", get(shop::orders)).route("/shop/orders/{chain}/{address}", get(shop::order))

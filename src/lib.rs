@@ -19,6 +19,7 @@ pub mod notes;
 pub mod projects;
 pub mod resolve;
 pub mod shop;
+pub mod terms;
 pub mod support;
 pub mod web;
 pub mod works;

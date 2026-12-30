@@ -28,14 +28,14 @@ const USE = { zh: { personal: '个人使用', commercial: '商用', exclusive: '
 export const USES = Object.keys(USE.zh), HOWS = Object.keys(HOW.zh);
 const L = { zh: { must: '必备元素', rev: n => `修改：每段 ${n} 次`, over: '超出后', use: '用途', how: '制作方式', grant: '交稿时附一份 Zikaron 授权，写明上述用途。', all: '全部阶段', st: s => `${s.name}：${s.price} USDC，${s.days} 天内交付`, sep: '，', dot: '。', col: '：' }, en: { must: 'Must include', rev: n => `Revisions: ${n} per stage`, over: 'beyond that', use: 'Use', how: 'Made', grant: 'A Zikaron authorization for the use above comes with the final delivery.', all: 'All stages', st: s => `${s.name}: ${s.price} USDC, delivered within ${s.days} days`, sep: ', ', dot: '.', col: ': ' } };
 /* 条款表写进每一段：每一段是单独的一案，判官只看得到那一段的条款 */
-export function sheetText(d, lang) { const t = L[lang], s = d.sheet; if (!USE[lang][s.use] || !HOW[lang][s.how]) throw new Error('sheet'); const out = [`${t.must}${t.col}${plain(s.must)}`, t.rev(s.revise) + (s.over ? `${t.sep}${t.over} ${plain(s.over)}` : '') + t.dot, `${t.use}${t.col}${USE[lang][s.use]}${t.dot}`, `${t.how}${t.col}${HOW[lang][s.how]}${t.dot}`]; if (s.grant) out.push(t.grant); out.push(`${t.all}${t.col}`, ...d.stages.map((x, i) => `${i + 1}. ${t.st({ ...x, name: plain(x.name) })}`)); return out.join('\n'); }
+export function sheetText(d, lang) { const t = L[lang], s = d.sheet; if (!USE[lang][s.use] || !HOW[lang][s.how]) throw new Error('sheet'); const out = [`${t.must}${t.col}${plain(s.must)}`, t.rev(s.revise) + (s.over ? `${t.sep}${t.over} ${plain(s.over)}` : '') + t.dot, `${t.use}${t.col}${USE[lang][s.use]}${t.dot}`, `${t.how}${t.col}${HOW[lang][s.how]}${t.dot}`]; if (s.grant) out.push(t.grant); out.push(FIX[lang].stage); out.push(`${t.all}${t.col}`, ...d.stages.map((x, i) => `${i + 1}. ${t.st({ ...x, name: plain(x.name) })}`)); return out.join('\n'); }
 /* 条款表照 sheetText 的写法读回来；读不出就整段当说明 */
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function sheetOf(text) {
   for (const lang of ['zh', 'en']) {
     const t = L[lang], [r0, r1] = t.rev('\u0001').split('\u0001'), key = (o, v) => Object.keys(o).find(k => o[k] === v);
-    const m = new RegExp(`^([\\s\\S]*)\\n\\n${esc(t.must + t.col)}([\\s\\S]*?)\\n${esc(r0)}(\\d+)${esc(r1)}(?:${esc(t.sep + t.over)} (.*))?${esc(t.dot)}\\n${esc(t.use + t.col)}(.*)${esc(t.dot)}\\n${esc(t.how + t.col)}(.*)${esc(t.dot)}\\n(${esc(t.grant)}\\n)?${esc(t.all + t.col)}\\n[\\s\\S]*$`).exec(text);
-    if (m) return { about: m[1], sheet: { must: m[2], revise: +m[3], over: m[4] || '', use: key(USE[lang], m[5]) || 'personal', how: key(HOW[lang], m[6]) || 'hand', grant: !!m[7] } };
+    const m = new RegExp(`^([\\s\\S]*)\\n\\n${esc(t.must + t.col)}([\\s\\S]*?)\\n${esc(r0)}(\\d+)${esc(r1)}(?:${esc(t.sep + t.over)} (.*))?${esc(t.dot)}\\n${esc(t.use + t.col)}(.*)${esc(t.dot)}\\n${esc(t.how + t.col)}(.*)${esc(t.dot)}\\n(${esc(t.grant)}\\n)?(${esc(FIX[lang].stage)}\\n)?${esc(t.all + t.col)}\\n[\\s\\S]*$`).exec(text);
+    if (m) return { about: m[1], sheet: { must: m[2], revise: +m[3], over: m[4] || '', use: key(USE[lang], m[5]) || 'personal', how: key(HOW[lang], m[6]) || 'hand', grant: !!m[7], stage: !!m[8] } };
   }
   return { about: text, sheet: null };
 }
@@ -47,7 +47,14 @@ const lands = lang => { const n = new Intl.DisplayNames([lang === 'zh' ? 'zh-CN'
 const leaves = (tiers, from) => tiers.some(t => t.to.some(c => c === '*' || c.split('-')[0] !== from.split('-')[0]));
 export const abroad = leaves;
 function sending(t, d, lang) { const n = lands(lang)(t.to, t.to.length > 1 || d.freight.length > 1), out = leaves(d.freight, d.from), free = t.postage === '0'; return lang === 'zh' ? `寄往：${n}。${free ? '包邮' : `价格已含运费 ${t.postage} USDC`}。${out ? d.duty === 'paid' ? '目的地进口关税已含在价格内。' : '目的地进口关税由买家承担。' : ''}` : `Ships to: ${n}. ${free ? 'Free shipping.' : `The price includes ${t.postage} USDC freight.`}${out ? d.duty === 'paid' ? ' Import duties at the destination are included.' : ' Import duties at the destination are paid by the buyer.' : ''}`; }
-const SENT = /(?:^|\n\n)(?:寄往：|Ships to: )[^\n]*$/;
+/* 固定条文：卖家只选选项，字由这里写进交付说明。天数与约法一致：3 天给地址，7 天寄出，3 天核对 */
+const FIX = { zh: { back: n => (n ? `签收后 ${n} 天内可无理由退货，寄回运费由买家承担。` : '不支持无理由退货。') + '商品与描述不符的，买家在确认期限内提出，卖家 3 天内提供退货地址，买家 7 天内寄出，卖家收到后 3 天内核对并退款。', file: '交付后不退款，文件无法打开或与描述不符的除外。', use: u => `使用范围：${USE.zh[u]}。`, stage: '已确认的阶段不退款；买家可以不进行下一阶段。', head: '退货：', head2: '退款：' },
+  en: { back: n => (n ? `Returns without a reason are accepted within ${n} days of receipt; the buyer pays the return shipping.` : 'Returns without a reason are not accepted.') + ' If the item is not as described, the buyer says so within the confirmation period, the seller gives a return address within 3 days, the buyer ships it within 7 days, and the seller checks it and refunds within 3 days of receiving it.', file: 'No refund after delivery, unless the file cannot be opened or is not as described.', use: u => `Use: ${USE.en[u]}.`, stage: 'A confirmed stage is not refunded; the buyer may stop before the next one.', head: 'Returns: ', head2: 'Refunds: ' } };
+export const returnsText = (n, lang) => FIX[lang].back(n), filesText = lang => FIX[lang].file, stagesText = lang => FIX[lang].stage;
+const fixed = (d, lang) => d.kind === 'goods' && d.returns !== undefined ? FIX[lang].head + FIX[lang].back(d.returns) : d.kind === 'digital' && d.use ? FIX[lang].head2 + FIX[lang].file + (lang === 'zh' ? '' : ' ') + FIX[lang].use(d.use) : null;
+const SENT = /(?:(?:^|\n\n)(?:寄往：|Ships to: |退货：|Returns: |退款：|Refunds: )[^\n]*)+$/;
+/* 从交付说明里读回选了什么 */
+export function chosen(t) { const back = /(?:^|\n)(?:退货：|Returns: )([^\n]*)/.exec(t || '')?.[1], use = /(?:使用范围：|Use: )([^。.\n]+)/.exec(/(?:^|\n)(?:退款：|Refunds: )[^\n]*/.exec(t || '')?.[0] || '')?.[1]; return { returns: back === undefined ? undefined : +(/^(?:签收后 |Returns without a reason are accepted within )(\d+)/.exec(back)?.[1] || 0), use: use && (Object.keys(USE.zh).find(k => USE.zh[k] === use || USE.en[k] === use)) }; }
 /* 交付说明里卖家自己写的那段：去掉 Eravon 加的期限一行与寄送的话 */
 export const bare = t => (t || '').split(/\n\n/).slice(1).join('\n\n').replace(SENT, '').trim();
 /* 一种组合在链上的全名：交易内核逐字核对，多一个字就不收 */
@@ -69,7 +76,7 @@ export async function pack(d, { lang = 'zh', root, guild, chains, origin, name =
       const postage = t?.postage || '0', values = r.picks.map((k, i) => opts[i].values[k - 1]), full = many ? partTitle(title, values, postage, lang) : title;
       return { ...same, ...held(r.limit), name: full, key: d.quote ? d.id : `${d.id}.${idOf(r, n)}`, group: d.id, ...(d.kind === 'digital' ? { digital: true } : {}), price: plus(r.price, postage), t1: String(d.days), buyerMayOpen: false,
         description: `${about}\n\n${block(...(many ? ['title ' + title, ...opts.map(o => `option ${o.name}=${o.values.join('|')}`), 'part ' + idOf(r, n), 'parts ' + all.join(' '), ...(r.pic ? ['pic ' + r.pic] : [])] : []), ...(t ? ['serves ' + t.to.join(' '), ...(postage !== '0' ? ['postage ' + postage] : []), ...(d.elsewhere === 'ask' ? ['elsewhere ask'] : []), ...(leaves(d.freight, d.from) ? ['duty ' + (d.duty === 'paid' ? 'paid' : 'buyer')] : [])] : []), ...most(r.limit, r.sold))}${refs}`,
-        deliveryNote: [plain(d.note) || title, t && sending(t, d, lang)].filter(Boolean).join('\n\n') };
+        deliveryNote: [plain(d.note) || title, fixed(d, lang), t && sending(t, d, lang)].filter(Boolean).join('\n\n') };
     }));
   }
   const doc = { v: 'eravon.goods.bundle/2', whole: true, from: { name, url: /^https:/.test(origin) ? origin : 'https://nedavah.example' }, chains: [...chains].sort((a, b) => a - b), token: 'USDC', candidates: [{ kind: 'guild', address: guild.address, label: guild.label.slice(0, 40) }], drafts, files: imgs.map(f => ({ path: f.path, sha256: f.sha, bytes: f.data.length })) };
@@ -80,7 +87,7 @@ export function formOf(c, copy) {
   const title = c.title, own = t => { const x = bare(t); return x === title ? '' : x; }, day = s => Math.max(1, Math.round((s || 0) / 86400)), com = c.phases.length > 1, kind = com ? 'commission' : c.how === 'digital' ? 'digital' : 'goods', left = (max, sold) => max === null || max === undefined ? undefined : Math.max(0, max - sold) || (copy ? undefined : 0);
   const d = { id: copy ? newItem() : c.item, kind, title, about: c.description, images: c.images.map(x => x.sha256), chains: c.chains, confirm: day(c.confirmWindow), ladder: c.tiers.map(t => [t.note, t.bps / 100]), series: !copy && c.series || '0x' + hex(crypto.getRandomValues(new Uint8Array(32))) };
   if (com) { const { about, sheet } = sheetOf(c.description); return Object.assign(d, { about, limit: left(c.limit, c.opened), stages: c.phases.map(p => ({ name: p.title, price: p.price, days: day(p.deliveryWindow), note: (x => x === p.title ? '' : x)(own(p.delivery)) })), ...(sheet && { sheet }) }); }
-  Object.assign(d, { category: `${c.category}/${c.sub}`, days: day(c.deliveryWindow), note: own(c.delivery) }); const net = p => minus(p.price, p.freight?.postage || '0');
+  Object.assign(d, { category: `${c.category}/${c.sub}`, days: day(c.deliveryWindow), note: own(c.delivery), ...chosen(c.delivery) }); const net = p => minus(p.price, p.freight?.postage || '0');
   if (kind === 'goods') { const f = new Map(); for (const p of c.parts) if (p.freight && !f.has(p.tier)) f.set(p.tier, p.freight); if (!f.size && c.freight) f.set(1, c.freight); Object.assign(d, { from: c.shipFrom || undefined, freight: [...f].sort((a, b) => a[0] - b[0]).map(([, x]) => ({ to: x.serves, postage: x.postage || '0' })), elsewhere: c.elsewhere === 'ask' ? 'ask' : 'no', duty: c.duty || 'buyer' }); }
   if (c.options.length) { const seen = new Map(); for (const p of c.parts) if (!seen.has(p.option)) seen.set(p.option, { picks: p.picks, price: net(p), limit: left(p.limit, p.optionOpened), pic: p.pic || undefined }); Object.assign(d, { options: c.options, variants: [...seen.values()].filter(v => !(copy && v.limit === 0)) }); }
   else { const p = c.parts[0] || c; Object.assign(d, { price: net(p), limit: left(p.limit, c.opened) }); } return d;

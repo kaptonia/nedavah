@@ -5,7 +5,7 @@ import { live } from './live.js';
 import { title, go } from './main.js';
 import { pic, guildLine, guildName, ask, price } from './shop.js';
 import { report } from './report.js';
-import { payHref, bare as own, sheetOf, USES, HOWS } from './goods.js';
+import { payHref, bare as own, sheetOf, USES, HOWS, chosen, returnsText, filesText, stagesText } from './goods.js';
 import { place, places, LANDS, pickPlace } from './places.js';
 export const ERAVON = 'https://github.com/kaptonia/eravon/releases';
 /* 寄到一个地方适用哪一种：指名这里的在先，其余地区在后；一样贴切的取价低的 */
@@ -26,6 +26,7 @@ export default async function (page, root, id) {
     put(top, imgs.length ? el('div', { class: 'gallery' }, el('div', { class: 'shot', style: (r => `aspect-ratio:${r}`)(Math.max(.8, Math.min(1.9, imgs[0].w / imgs[0].h))) }, show), thumbs) : null);
     put(main, about && el('section', { class: 'sec' }, el('p', { class: 'prewrap body' }, about)), com && el('section', { class: 'sec' }, el('h2', {}, S.shop.stages), el('ol', { class: 'stages' }, i.phases.map(st))), terms(deal),
       el('section', { class: 'sec' }, el('h2', {}, S.shop.terms), facts([!com && [S.make.deliver, left(first.deliveryWindow)], !com && [S.make.confirm, left(first.confirmWindow)], !com && own(first.delivery?.text) && [S.make.note, el('span', { class: 'prewrap' }, own(first.delivery.text)), 1],
+        ...clauses(!com && first.delivery?.text, i.kind),
         i.shipFrom && [S.shop.from, place(i.shipFrom)], sends && i.duty && [S.make.duty, i.duty === 'paid' ? S.make.dutyPaid : S.make.dutyBuyer], sends && [S.shop.serves, [[...new Map((many ? i.parts : [i]).filter(p => p.freight).map(p => [p.freight.serves.join(), p.freight])).values()].map((f, _, l) => el('span', { class: 'fline' }, places(f.serves, l.length > 1 || f.serves.length > 1), el('small', {}, f.postage && f.postage !== '0' ? S.shop.postage(f.postage) : S.make.free))), i.elsewhere === 'ask' && el('span', { class: 'fline' }, S.make.elsewhere, el('small', {}, S.make.askFirst))], 1],
         [S.shop.guildK, guildLine(v.guild)], v.guild.premiumBps && [S.shop.fees, S.shop.feesV(v.guild.premiumBps / 100, v.guild.feeBps / 100)], [S.shop.expiresK, first.listings[0].expiry.slice(0, 10)]])),
       el('section', { class: 'sec' }, el('h2', {}, S.shop.refunds), ladder(first.tiers)),
@@ -36,8 +37,9 @@ export default async function (page, root, id) {
     /* 一种颜色固定配一张图的，选项里带上小图 */
     const tint = (g, k) => { const of = n => new Set(i.parts.filter(p => p.picks[g] === n).map(p => p.pic || 0)), mine = [...of(k)]; return mine.length === 1 && imgs[mine[0] - 1] && i.options[g].values.every((_, n) => n + 1 === k || !of(n + 1).has(mine[0])) ? mine[0] : 0; };
     const groups = (i.options || []).map((o, g) => el('div', { class: 'field' }, el('span', {}, o.name), el('div', { class: 'chips', role: 'radiogroup', 'aria-label': o.name }, o.values.map((x, n) => { const k = n + 1, l = i.parts.filter(p => p.picks[g] === k); return l.length ? el('button', { type: 'button', class: 'chip net' + (l.some(p => ready(p) && p.picks.every((y, m) => m === g || y === picks[m])) ? '' : ' faint'), role: 'radio', 'aria-checked': String(picks[g] === k), disabled: !l.some(ready), onclick: () => choose(g, k) }, tint(g, k) > 0 && el('img', { src: pic(imgs[tint(g, k) - 1].sha256), alt: '' }), x) : null; }))));
-    /* 店家写明寄得到的排在最前，各写运费 */ const reach = () => { const l = mineOf.length ? mineOf.filter(p => p.freight) : [i], m = new Map(); for (const p of l) for (const c of p.freight.serves) if (c !== '*' && LANDS.includes(c) && !m.has(c)) m.set(c, p.freight.postage && p.freight.postage !== '0' ? S.shop.postage(p.freight.postage) : S.make.free); return [...m]; };
-    const to = sends && el('button', { type: 'button', class: 'gsend', name: 'sendto', onclick: () => pickPlace({ title: S.shop.serves, cur: at, lead: reach(), done: c => { at = c; store.set('sendto', at); paint(); } }) }, el('span', {}, S.shop.serves), el('b', {}, place(at)), icon('down', 16)); const talk = a.here[0] && !mine ? () => ask(root, a.here[0].address, { href: location.pathname, title: i.title, sub: (cost || price(i)) + ' USDC', thumb: pic(imgs[0]?.sha256) }) : null;
+    /* 店家点名的几处排在最前；每一处都写运费，寄不到的也写明 */
+    const cost2 = f => f.postage && f.postage !== '0' ? S.shop.postage(f.postage) : S.make.free, all = mineOf.length ? mineOf.filter(p => p.freight) : [i], lead = sends ? [...new Set(all.flatMap(p => p.freight.serves))].filter(c => LANDS.includes(c)) : [], world = sends && fit(all.map(p => ({ ...p, price: p.price ?? 0 })), '*'), none = i.elsewhere === 'ask' ? S.make.askFirst : S.make.noSend;
+    const to = sends && el('button', { type: 'button', class: 'gsend', name: 'sendto', onclick: () => pickPlace({ title: S.shop.serves, cur: at, lead, note: c => { const p = fit(all.map(x => ({ ...x, price: x.price ?? 0 })), c); return p ? cost2(p.freight) : none; }, tail: world ? cost2(world.freight) : none, done: c => { at = c; store.set('sendto', at); paint(); } }) }, el('span', {}, S.shop.serves), el('b', {}, place(at)), icon('down', 16)); const talk = a.here[0] && !mine ? () => ask(root, a.here[0].address, { href: location.pathname, title: i.title, sub: (cost || price(i)) + ' USDC', thumb: pic(imgs[0]?.sha256) }) : null;
     put(side, el('section', { class: 'gbuy' },
       el('header', {}, el('div', { class: 'bar' }, el('small', {}, S.shop.kinds[i.kind]), el('button', { type: 'button', class: 'iconbtn sm', 'aria-label': S.more, onclick: e => menu(e.currentTarget, [{ text: S.share, icon: 'link', go: () => navigator.clipboard.writeText(location.origin + location.pathname).then(() => toast(S.copied)) }, !mine && { text: S.report, icon: 'flag', danger: 1, go: () => report('item', i.id) }]) }, icon('more'))), el('h1', {}, i.title), el('a', { class: 'gby', href: '/a/' + root + '/shop' }, avatar(a, 24), el('span', {}, el('bdi', {}, a.name || short(root)), a.verified && tick(true)))),
       el('p', { class: 'price' }, com || !cost ? price(i) : cost, el('small', {}, ' USDC'), freight && !gone && el('small', { class: 'post' }, freight.postage && freight.postage !== '0' ? S.shop.postage(freight.postage) : S.make.free)), com && el('p', { class: 'hint' }, S.shop.firstPay(first.price)), groups,
@@ -49,7 +51,9 @@ export default async function (page, root, id) {
 }
 /* 一项一格：名在上，值在下 */
 export const facts = l => el('dl', { class: 'facts' }, l.filter(Boolean).map(([k, v, wide]) => el('div', { class: wide ? 'wide' : '' }, el('dt', {}, k), el('dd', {}, v)))), ladder = l => el('dl', { class: 'subrows' }, l.map(t => el('div', {}, el('dt', {}, t.note), el('dd', {}, S.shop.back(t.buyerBps / 100)))));
-export const dealRows = d => [[S.make.must, el('span', { class: 'prewrap' }, d.must), 1], [S.make.revise, d.revise + ' ' + S.make.times + (d.over ? ` · ${S.make.reviseOver} ${d.over}` : '')], [S.make.use, S.make.uses[USES.indexOf(d.use)]], [S.make.how, S.make.hows[HOWS.indexOf(d.how)]], d.grant && [S.grant.title, S.make.grant]];
+/* 固定条文，写进了条款的才列 */
+export const clauses = (t, kind) => { const c = chosen(t); return [kind === 'goods' && c.returns !== undefined && [S.make.returns, returnsText(c.returns, LANG), 1], c.use && [S.shop.refund, filesText(LANG), 1], c.use && [S.make.scope, S.make.uses[USES.indexOf(c.use)]]].filter(Boolean); };
+export const dealRows = d => [[S.make.must, el('span', { class: 'prewrap' }, d.must), 1], [S.make.revise, d.revise + ' ' + S.make.times + (d.over ? ` · ${S.make.reviseOver} ${d.over}` : '')], [S.make.use, S.make.uses[USES.indexOf(d.use)]], [S.make.how, S.make.hows[HOWS.indexOf(d.how)]], d.grant && [S.grant.title, S.make.grant], d.stage && [S.shop.refund, stagesText(LANG), 1]];
 /* 付一段：去 Eravon 付，付完把收据交给卖家，订单才开得了案 */
 export function buy({ link, links, ship, item, stage, root }) {
   /* 几条链都收：先选押金够的那条，买家可以换 */
