@@ -28,7 +28,7 @@ export async function forProject(page, id) {
 /* 支持一家公司：钱进它的分红账本 */
 export const forCompany = (page, addr) => run(page, addr, null, true);
 /* 名字旁显示公司的作者，付款时可以改给公司 */
-export const whom = (a, to) => a.at?.name ? part(S.co.payee, seg([['me', a.name || short(a.root)], ['firm', a.at.name]], 'me', v => v === 'firm' && go(`/c/${a.at.address}/${to}`))) : null;
+export const whom = (a, to) => conf.companies && a.at?.name ? part(S.co.payee, seg([['me', a.name || short(a.root)], ['firm', a.at.name]], 'me', v => v === 'firm' && go(`/c/${a.at.address}/${to}`))) : null;
 async function run(page, root, project, firm) {
   const slot = project ? root + ':' + project.id : root, g = await open(page, root, project ? () => S.proj.to(project.title) : S.pay.to, project?.company || firm ? S.co.lede2 : project ? S.proj.lede2(project.author.name || short(root)) : S.pay.lede, project, firm); if (!g) return; const { host, get, toHome, end } = g, name = project?.company ? project.company.name || short(project.company.address) : g.name, work = project ? null : g.work; let p = g.p;
   const mean = (value, payer, c) => project && api(`/projects/${project.id}/meant`, { method: 'POST', body: { chain: c.id, value: String(value), payer } }).then(r => { if (r.no) { g.no(r); throw { quiet: true }; } return r.id; }), tell = (k, body) => k && api('/meant/' + k, { method: 'PUT', body }), unmean = k => k && api('/meant/' + k, { method: 'DELETE' }).catch(() => { });

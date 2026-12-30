@@ -28,6 +28,7 @@ node tools/md-check.mjs            # what the notes' Markdown turns into
 node tools/attacks.mjs             # attacks that once worked, replayed
 node tools/months.mjs              # subscriptions through several months; moves the sample's clock
 node tools/firms.mjs               # companies: proposals, payments, collecting and ending; moves the clock
+                                   # needs a sample built with COMPANIES=1 node tools/world.mjs --fresh
 node tools/flows.mjs               # real clicks through every road; the sample must be running
 node tools/quiet.mjs               # an open page sends next to nothing
 node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
@@ -53,7 +54,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `web/js/pick.js` | what to show today, worked out in the browser; `rank.js` feeds it, and `apart.js` runs a reader's own in its place, cut off from the network and the page |
 | `tools/world.mjs`, `scene.mjs` | the sample world |
 
-For now everything is on Ethereum mainnet, except the shops, which may also be on OP Mainnet and Base. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. `sample`, `stand_in`, `control` and `ahead` stay out of it.
+For now everything is on Ethereum mainnet, except the shops, which may also be on OP Mainnet and Base. A real deployment starts from `config.example.toml` and needs a secret, its nodes, the address of the default guild, and for monthly support the contract's address; it holds no key and sends no transaction; `src/config.rs` names every field. What companies can do is built but not shown until Chelek is released: `companies = true` shows it. `sample`, `stand_in`, `control` and `ahead` stay out of it.
 
 ## License
 

@@ -198,7 +198,7 @@ pub fn router(app: Arc<App>) -> Router {
 async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
-    json!({"origin": c.origin, "sample": c.sample, "now": now(),
+    json!({"origin": c.origin, "sample": c.sample, "companies": c.companies, "now": now(),
         "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "monthly": x.monthly})).collect::<Vec<_>>(),
         "shops": c.shops.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "explorer": x.explorer})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})

@@ -52,7 +52,7 @@ async function run(page, root, project, firm) {
   async function change() { one.w = null; key(); try { await connect(); } catch (e) { fail(e); } }
   function fail(e) { if (!e?.quiet) { err.textContent = why(e); err.classList.add('on'); err.scrollIntoView({ block: 'nearest' }); } }
   /* 签名与上链，一步一步亮起来 */
-  const steps = list => { const l = list.map(t => el('li', {}, el('i'), t)), o = el('ol', { class: 'substeps' }, l), at = n => l.forEach((x, i) => { x.className = i < n ? 'ok' : i === n ? 'now' : ''; put(x.firstChild, i < n ? icon('check', 14, 2.8) : i === n ? el('span', { class: 'spin sm' }) : null); }); at(0); return { o, at }; };
+  const steps = list => { const l = list.map(t => el('li', {}, el('i'), el('span', {}, t))), o = el('ol', { class: 'substeps' }, l), at = n => l.forEach((x, i) => { x.className = i < n ? 'ok' : i === n ? 'now' : ''; put(x.firstChild, i < n ? icon('check', 14, 2.8) : i === n ? el('span', { class: 'spin sm' }) : null); }); at(0); return { o, at }; };
   async function send() {
     clearErr(card); const u = units1(), c = one.chain; if (one.who !== 'none' && !nm.value.trim()) { nm.focus(); throw { say: S.sub.needName }; }
     const n = await get(); if (n.no) { g.no(n); throw { quiet: true }; }; if (n.to !== p.to) { p = n; to.aim(p.to); card.querySelector('.subfine').open = true; throw { say: S.pay.changed }; }
@@ -60,7 +60,7 @@ async function run(page, root, project, firm) {
     const named = one.who !== 'none', q = await api(`/subs/before?chain=${c.id}&payer=${one.from}`), need = BigInt(q.owed) + u * BigInt(one.months), ask = BigInt(q.allowed) < need; await W.useChain(one.w, c);
     /* 站点给的条款要与页面上写的一样，不一样就不往钱包里送 */
     const t = await api('/subs', { method: 'POST', body: { root, work: work || null, project: project?.id, chain: c.id, payer: one.from, amount: String(u), months: one.months, quiet: one.who === 'quiet', name: named ? nm.value.trim() : '', words: named ? wd.value.trim() : '' } }); if (t.to !== p.to || t.amount !== String(u) || t.months !== one.months) throw { say: S.pay.changed };
-    const st = steps([ask && S.sub.step1, S.sub.step2, S.sub.sending].filter(Boolean)); let k = 0; busy = true; left.inert = true; held.inert = true; put(foot, st.o);
+    const st = steps([ask && [S.sub.step1, el('small', {}, S.sub.whole1(usdc(need), q.owed !== '0' && usdc(q.owed), usdc(u)))], S.sub.step2, S.sub.sending].filter(Boolean)); let k = 0; busy = true; left.inert = true; held.inert = true; put(foot, st.o);
     try {
       let data = W.openOf(t);
       /* 普通钱包签一次名就够；合约钱包签的名 USDC 未必认，改为发一笔授权 */

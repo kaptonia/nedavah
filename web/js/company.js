@@ -12,7 +12,7 @@ import { render } from './md.js';
 const ADDR = /^0x[0-9a-f]{40}$/, homeOf = a => '/c/' + a;
 export const nameOf = c => c?.name || short(c.address || c.root);
 /* 名字旁的公司：公司页开了的可以点，没有开的只写地址 */
-export const beside = a => { const c = a?.at; if (!c) return null; const t = [el('bdi', {}, nameOf(c)), ' · ', S.co.role[c.role]]; return el('span', { class: 'firm' }, icon('company', 15), c.name ? el('a', { href: homeOf(c.address) }, t) : el('span', {}, t)); };
+export const beside = a => { const c = conf.companies && a?.at; if (!c) return null; const t = [el('bdi', {}, nameOf(c)), ' · ', S.co.role[c.role]]; return el('span', { class: 'firm' }, icon('company', 15), c.name ? el('a', { href: homeOf(c.address) }, t) : el('span', {}, t)); };
 /* 付给公司的钱怎样分 */
 export const goes = k => k?.bps ? S.co.goesKept(k.bps / 100, k.cap !== '0' ? usdc(k.cap) : null, k.days) : S.co.goes;
 const state = x => x.state === 'posted' ? S.co.st.posted(full(x.deadline)) : x.state === 'due' ? S.co.st.due(full(x.expiry)) : x.state === 'refused' ? S.co.st[x.why] : S.co.st[x.state];

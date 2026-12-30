@@ -7,6 +7,7 @@ web = "web"
 secret = ""   # 64 hex digits: openssl rand -hex 32
 admins = []
 # client_ip_header = "cf-connecting-ip"
+# companies = true   # show company pages, projects and proposals; needs Chelek released
 
 [guild]
 address = "0x"

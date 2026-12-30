@@ -32,6 +32,10 @@ pub struct Config {
     #[serde(default)]
     pub shops: Vec<ShopChain>,
     pub guild: Guild,
+    /// Whether the pages show what companies can do here. Off until Chelek is released; what stands
+    /// behind the pages is the same either way.
+    #[serde(default)]
+    pub companies: bool,
     #[serde(default)]
     pub client_ip_header: Option<String>,
 }

@@ -1,6 +1,6 @@
 /* 项目：作者把自己的几件作品归在一处，写明这笔钱用来做什么。项目的款项与给作者本人的分开记。 */
 import { el, put, api, icon, btn, S, LANG, why, toast, empty, bones, act, errLine, clearErr, field, avatar, tick, wears, menu, confirm, usdc, short, day, seg } from './util.js';
-import { me, onMe } from './session.js';
+import { me, conf, onMe } from './session.js';
 import { live } from './live.js';
 import { title, go } from './main.js';
 import { row, cover } from './home.js';
@@ -50,7 +50,7 @@ export async function form(page, id) {
   const by = id && new URLSearchParams(location.search).get('by') === 'company';
   const host = el('div', { class: 'wrap subpage' }); put(page, host); put(host, bones(3)); if (!me.v || !by && !me.v.root) return put(host, empty(S.err.E_NOT_AUTHOR, el('a', { class: 'btn', href: '/become' }, S.nav.become)));
   let a, p = { title: '', about: '', purpose: '', works: [], own: null }; try { if (by) { p = await api('/projects/' + id); a = { ...p.author, works: p.works || [] }; } else [a, p] = await Promise.all([api('/authors/' + me.v.root), id ? api('/projects/' + id) : p]); } catch (e) { return put(host, empty(e.status === 404 ? S.proj.gone : why(e))); } if (id && !p.mine && !by) return put(host, empty(S.err.E_FORBIDDEN)); title(id ? S.proj.edit : S.proj.make);
-  const firm = p.company && p.stage !== 'draft', pay = !firm && (!id || p.stage === 'draft') ? payee(p.company?.address, () => label()) : null, home = id ? '/p/' + id : `/a/${me.v.root}/projects`, on = new Set(p.works.map(w => w.id)); let own = p.own;
+  const firm = p.company && p.stage !== 'draft', pay = conf.companies && !firm && (!id || p.stage === 'draft') ? payee(p.company?.address, () => label()) : null, home = id ? '/p/' + id : `/a/${me.v.root}/projects`, on = new Set(p.works.map(w => w.id)); let own = p.own;
   const t = el('input', { class: 'inp', name: 'title', maxlength: 40, value: p.title, placeholder: S.proj.titleHint, oninput: () => look() }), b = el('textarea', { class: 'ta', name: 'about', rows: 4, maxlength: 1000, placeholder: S.proj.aboutHint }, p.about), u = el('textarea', { class: 'ta', name: 'purpose', rows: 3, maxlength: 300, placeholder: S.proj.purposeHint }, p.purpose);
   const cost = priceInput(p.price), n = el('span', { class: 'cnt' }), face = el('div', { class: 'pface' }), name = el('h3'), f = el('input', { type: 'file', accept: 'image/*', hidden: true });
   const look = () => { const first = a.works.find(w => on.has(w.id) && w.thumb); put(face, pcover({ cover: own ? `/avatars/${own}.jpg` : first?.thumb })); put(name, t.value.trim() || S.proj.untitled); put(n, on.size ? S.proj.picked(on.size) : ''); put(drop, own && btn(S.proj.autoCover, () => { own = null; look(); }, 'ghost sm')); }, drop = el('span');
