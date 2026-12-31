@@ -69,3 +69,9 @@ browser_rpc = ["https://mainnet.base.org"]
 explorer = "https://basescan.org"
 usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 confirmations = 30
+
+# Zikaron's web client on a host of its own: put its files there and the site begins to offer it.
+# [zikaron]
+# origin = "https://zikaron.example.org"
+# files = "client"
+# reads = ["https://ethereum-rpc.publicnode.com"]   # what its pages may read from

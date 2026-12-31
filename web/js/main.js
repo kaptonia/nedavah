@@ -3,6 +3,7 @@ import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf,
 import { me, conf, load, refresh, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
 import { MARK } from './mark.js';
+import './zk.js';
 if (conf.sample) await import('./sample.js');
 /* 同一份文件里的另一页 */
 const part = async (f, k) => ({ default: (await import(f))[k] });

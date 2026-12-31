@@ -49,6 +49,7 @@ node tools/shots.mjs DIR --phone home=/ item=/a/…/shop/…
 | `src/badges.rs`, `web/js/badges.js` | badges creators design and give to people who supported them |
 | `docs/nedavah-monthly-v1.md`, `joint/`, `deploy/` | what the monthly contract is to do and hold to, its tests against the real Chelek contracts, and how it is put on the chain |
 | `contracts/`, `src/monthly.rs`, `web/js/sub.js`, `collect.js` | monthly support: the contract, what the chain says of it, the reader's side and the creator's |
+| `src/client.rs`, `web/js/zk.js` | Zikaron's web client on a host of its own, and the way there and back. It holds an identity's keys in the reader's browser; `[zikaron]` in the configuration says where, and the site offers it once its files are there |
 | `src/grants.rs`, `web/js/records.js` | Zikaron records of a work's source file, one to each version, and chains of authorization for derivative works |
 | `src/chat.rs`, `web/js/seal.js` | messages; the server holds ciphertext |
 | `src/shop.rs`, `web/js/goods.js` | shops on the shared trading kernel |

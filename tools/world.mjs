@@ -6,7 +6,7 @@
 import { createServer } from 'node:http'; import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'; import { join } from 'node:path'; import { spawn } from 'node:child_process';
 if (process.argv.includes('--fresh')) { const { WORLD, erv, stage } = await import('./lib.mjs'); await erv('down').catch(() => { }); rmSync(WORLD, { recursive: true, force: true }); stage.v = { accounts: [], works: [], art: {} }; mkdirSync(WORLD, { recursive: true, mode: 0o700 }); }
 const L = await import('./lib.mjs'), { art } = await import('./art.mjs'), { K, WORLD, ROOT, Zik, User, stage, platform, erv, fund, CHAIN, RPC, sleep, sha } = L;
-const SITE_PORT = +(process.env.SITE_PORT || 8800), ROOM_PORT = +(process.env.ROOM_PORT || 8801), SITE = `http://localhost:${SITE_PORT}`, SF = join(WORLD, 'scene.json'); export const scene = existsSync(SF) ? JSON.parse(readFileSync(SF)) : { users: {}, zik: {}, wallets: {}, done: {} }; const save = () => writeFileSync(SF, JSON.stringify(scene, null, 1), { mode: 0o600 });
+const SITE_PORT = +(process.env.SITE_PORT || 8800), ROOM_PORT = +(process.env.ROOM_PORT || 8801), SITE = `http://localhost:${SITE_PORT}`, /* 代替 Zikaron 网页端的那一页，照正式站放在另一个主机名上 */ ZK = `http://zikaron.localhost:${SITE_PORT}`, SF = join(WORLD, 'scene.json'); export const scene = existsSync(SF) ? JSON.parse(readFileSync(SF)) : { users: {}, zik: {}, wallets: {}, done: {} }; const save = () => writeFileSync(SF, JSON.stringify(scene, null, 1), { mode: 0o600 });
 const ziks = new Map(), zikOf = root => { const e = Object.entries(scene.zik).find(([, z]) => z.root === root); if (!e) throw new Error('这里没有这个身份'); if (!ziks.has(e[0])) ziks.set(e[0], new Zik(e[0])); return ziks.get(e[0]); };
 /* ---------- 控制台：扮演 Zikaron 与各平台，供人在网页上点 */
 const says = { youtube: 'www.youtube.com/@', bilibili: 'space.bilibili.com/', github: 'github.com/', x: 'x.com/', pixiv: 'www.pixiv.net/users/' };
@@ -44,7 +44,7 @@ const DO = {
 const firmOf = a => { const c = scene.firms?.[a]; if (!c) throw new Error('样张里没有这家公司'); return c; };
 const queue = new Set(), locks = new Map(); const turn = async (k, f) => { const before = locks.get(k) || Promise.resolve(); let done; locks.set(k, new Promise(r => { done = r; })); await before; queue.add(k); try { return await f(); } finally { queue.delete(k); done(); } };
 const room = createServer(async (q, r) => {
-  const u = new URL(q.url, 'http://x'), seg = u.pathname.split('/').filter(Boolean); try {
+  const u = new URL(q.url, 'http://x'), seg = u.pathname.split('/').filter(Boolean); if (q.headers.origin === ZK) r.setHeader('access-control-allow-origin', ZK); try {
     if (q.method === 'POST') { let b = ''; for await (const c of q) b += c; const f = DO[seg[0]]; if (!f) { r.writeHead(404); return r.end('{}'); } const a = b ? JSON.parse(b) : {}; try { const o = await turn(a.root || seg[0], () => f(a)); r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify(o)); } catch (e) { console.error(seg[0], e.message); r.writeHead(422, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ error: { code: 'E_ROOM', message: e.message.slice(0, 300) } })); } }
     if (seg[0] === 'art') { r.writeHead(200, { 'content-type': 'image/svg+xml' }); return r.end(art(seg[1])); }
     const x = seg[0]?.includes('.') && platform(seg[0], '/' + u.pathname.split('/').slice(2).join('/'), u.searchParams); if (!x) { r.writeHead(404, { 'x-not-mine': '1' }); return r.end(); } r.writeHead(x[0], { 'content-type': x[1] }); r.end(x[2]);
@@ -101,6 +101,11 @@ browser_rpc = ["${RPC}"]
 usdc = "${L.USDC}"
 confirmations = 3
 from = 77020000
+
+[zikaron]
+origin = "${ZK}"
+files = "${join(ROOT, 'tools/world/client')}"
+reads = ["http://localhost:${ROOM_PORT}"]
 `, { mode: 0o600 }); save();
 const bin = process.env.BIN || ['release', 'debug'].map(d => join(ROOT, 'target', d, 'nedavah')).find(existsSync); if (!bin) { console.error('请先编译：cargo build --release'); await stop(1); }
 const site = spawn(bin, [CF], { stdio: ['ignore', 'inherit', 'inherit'] }); kids.push(site); site.on('exit', c => { if (!going) { console.error('站点停了', c); stop(1); } });

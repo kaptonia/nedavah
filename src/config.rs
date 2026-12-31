@@ -38,6 +38,24 @@ pub struct Config {
     pub companies: bool,
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// Zikaron's web client, on a host of its own.
+    pub zikaron: Option<Client>,
+}
+
+/// Zikaron's web client: files and nothing else. It keeps an identity's keys in the reader's
+/// browser, so it stands on a host apart, out of reach of the site's own pages. Until its files are
+/// there the host sends people on to the site, and the site does not speak of it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    pub origin: String,
+    pub files: PathBuf,
+    /// Where it may read from: nodes of the chain and the log index.
+    pub reads: Vec<String>,
+}
+impl Client {
+    pub fn host(&self) -> &str { self.origin.split("://").nth(1).unwrap_or(&self.origin) }
+    pub fn there(&self) -> bool { self.files.join("index.html").is_file() }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +137,14 @@ impl Config {
         c.guild.address = c.guild.address.to_lowercase();
         for a in &mut c.admins { *a = a.to_lowercase(); }
         c.origin = c.origin.trim_end_matches('/').to_string();
+        if let Some(z) = &mut c.zikaron {
+            let plain = |u: &str| url::Url::parse(u).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null");
+            z.origin = plain(&z.origin).context("zikaron.origin: scheme, host and port")?;
+            if z.origin == c.origin { bail!("zikaron.origin: a host apart from the site's own"); }
+            if !c.sample && !z.origin.starts_with("https:") { bail!("zikaron.origin: https"); }
+            for r in &mut z.reads { *r = plain(r).with_context(|| format!("zikaron.reads: {r}"))?; }
+            z.reads.sort(); z.reads.dedup();
+        }
         Ok(c)
     }
     pub fn secret_bytes(&self) -> Option<[u8; 32]> {

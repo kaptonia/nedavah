@@ -197,13 +197,14 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(statics)
         .layer(DefaultBodyLimit::max(6 << 20))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(middleware::from_fn_with_state(app.clone(), crate::client::apart))
         .with_state(app)
 }
 
 async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
-    json!({"origin": c.origin, "sample": c.sample, "companies": c.companies, "now": now(),
+    json!({"origin": c.origin, "sample": c.sample, "companies": c.companies, "now": now(), "zikaron": c.zikaron.as_ref().filter(|z| z.there()).map(|z| &z.origin),
         "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "monthly": x.monthly})).collect::<Vec<_>>(),
         "shops": c.shops.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "explorer": x.explorer})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})
@@ -286,8 +287,7 @@ pub async fn sweep(app: Arc<App>) {
 async fn statics(State(app): S, r: Request) -> Response {
     if r.method() != Method::GET && r.method() != Method::HEAD { return StatusCode::METHOD_NOT_ALLOWED.into_response() }
     let p = r.uri().path().trim_start_matches('/').to_string();
-    let safe = !p.is_empty() && p.split('/').all(|s| !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)));
-    if safe && p.contains('.') && !p.starts_with('@') {
+    if plain(&p) && p.contains('.') && !p.starts_with('@') {
         let Ok(b) = tokio::fs::read(app.cfg.web.join(&p)).await else { return (StatusCode::NOT_FOUND, "not found").into_response() };
         return file(&r, &p, b);
     }
@@ -302,9 +302,11 @@ async fn statics(State(app): S, r: Request) -> Response {
     let t = t.replace("{{lang}}", if zh { "zh" } else { "en" }).replace("{{image}}", &e(&image)).replace("{{title}}", &e(&see.title)).replace("{{about}}", &e(&see.about)).replace("{{url}}", &e(&format!("{}/{p}{}", app.cfg.origin, if zh { "" } else { "?lang=en" }))).replace("{{v}}", &tag).replace("{{conf}}", &config_json(&app).to_string().replace('<', "\\u003c"));
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], t).into_response()
 }
-fn file(r: &Request, p: &str, b: Vec<u8>) -> Response {
+/// A path that names a file below a folder and leads nowhere else.
+pub fn plain(p: &str) -> bool { !p.is_empty() && p.split('/').all(|s| !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))) }
+pub fn file(r: &Request, p: &str, b: Vec<u8>) -> Response {
     let etag = format!("\"{}\"", hex_encode(&sha256(&b)[..8]));
-    let kind = match p.rsplit('.').next().unwrap_or("") { "js" => "text/javascript; charset=utf-8", "css" => "text/css; charset=utf-8", "svg" => "image/svg+xml", "png" => "image/png", "woff2" => "font/woff2", "json" => "application/json", "webmanifest" => "application/manifest+json", "ico" => "image/x-icon", _ => "text/plain; charset=utf-8" };
+    let kind = match p.rsplit('.').next().unwrap_or("") { "js" => "text/javascript; charset=utf-8", "css" => "text/css; charset=utf-8", "svg" => "image/svg+xml", "png" => "image/png", "webp" => "image/webp", "wasm" => "application/wasm", "woff2" => "font/woff2", "json" => "application/json", "webmanifest" => "application/manifest+json", "ico" => "image/x-icon", _ => "text/plain; charset=utf-8" };
     if r.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) { return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response() }
     ([(header::CONTENT_TYPE, kind.to_string()), (header::ETAG, etag), (header::CACHE_CONTROL, "no-cache".into())], b).into_response()
 }

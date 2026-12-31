@@ -8,12 +8,13 @@ const H = new URL('.', import.meta.url).pathname;
 createRequire(import.meta.url)(H + '../web/vendor/keys.js'); globalThis.AMKeys._use(await import('../web/vendor/noble-secp256k1.js'));
 const K = globalThis.AMKeys, TIDY = readFileSync(H + 'ui-tidy.js', 'utf8'), J = JSON.stringify, nap = ms => new Promise(r => setTimeout(r, ms));
 export { K };
+/* kit/chrome 在就用它（不在仓里），可以是一只不带界面的浏览器 */ const own = new URL('../kit/chrome', import.meta.url).pathname, CHROME = process.env.CHROME || (existsSync(own) ? own : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PHONE = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36';
 export async function browser() {
   const dir = mkdtempSync(join(tmpdir(), 'ned-'));
-  const chrome = spawn('/usr/bin/nice', ['-n', '10', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + dir, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions', '--hide-scrollbars', '--disable-features=BackForwardCache', 'about:blank'], { stdio: 'ignore' });
+  const chrome = spawn('/usr/bin/nice', ['-n', '10', CHROME, '--headless=new', '--lang=zh-CN', '--accept-lang=zh-CN', '--remote-debugging-port=0', '--user-data-dir=' + dir, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions', '--hide-scrollbars', '--disable-features=BackForwardCache', 'about:blank'], { stdio: 'ignore' });
   process.on('exit', () => chrome.kill()); for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(1));
-  const f = join(dir, 'DevToolsActivePort'); for (let i = 0; i < 100 && !existsSync(f); i++) await nap(100);
+  const f = join(dir, 'DevToolsActivePort'); for (let i = 0; i < 600 && !existsSync(f); i++) await nap(100);
   /* 机器忙时，端口写出来了还未必接得上 */ let ws; for (let i = 0; ; i++) { await nap(50 + i * 200); const [port, path] = readFileSync(f, 'utf8').trim().split('\n'); ws = new WebSocket(`ws://127.0.0.1:${port}${path}`); if (await new Promise(r => { ws.onopen = () => r(true); ws.onerror = () => r(false); })) break; if (i > 12) throw new Error('接不上浏览器'); }
   let id = 0; const wait = new Map(), on = new Map();
   ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id) { const [r, x] = wait.get(d.id); wait.delete(d.id); d.error ? x(new Error(d.error.message)) : r(d.result); } else on.get(d.sessionId)?.(d); };

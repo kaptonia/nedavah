@@ -6,6 +6,7 @@ pub mod badges;
 pub mod bindings;
 pub mod card;
 pub mod chat;
+pub mod client;
 pub mod comments;
 pub mod company;
 pub mod members;
