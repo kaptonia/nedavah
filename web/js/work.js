@@ -7,7 +7,7 @@ import { support, supportKey } from './pay.js';
 import { report } from './report.js';
 import { inProject } from './projects.js';
 import { marks, note } from './note.js';
-import { linkCard } from './md.js';
+import { linkCard, linkName } from './md.js';
 import * as rank from './rank.js';
 import { chainOf, txLink } from './wallet.js';
 import { beside } from './company.js';
@@ -36,7 +36,7 @@ function head(w, off) {
 /* 放在别处的东西：平台说得出作者的画成卡片，其余写明没有核对过 */
 const outside = p => { const plain = p.links.filter(l => !p.cards?.[l]); return el('div', { class: 'outs' }, p.links.map(l => p.cards?.[l] ? linkCard(p.cards[l]) : outlink(l)), plain.length > 0 && el('p', { class: 'hint' }, S.post.unchecked)); };
 /* 同一个网站放了几份的，用文件名分得开；网盘的地址没有文件名，就写出路径 */
-const outlink = l => { const u = new URL(l), host = u.host.replace(/^www\./, ''); let path = u.pathname.replace(/\/+$/, ''); try { path = decodeURIComponent(path); } catch { } const last = path.split('/').at(-1), name = /[^.]\.[a-z0-9]{1,8}$/i.test(last) ? last : ''; return el('a', { class: 'outlink', href: l, title: l, target: '_blank', rel: 'noopener noreferrer nofollow' }, el('i', {}, icon('link', 20)), el('span', {}, el('b', {}, name || host), (name || path) && el('small', {}, name ? host : path.length > 44 ? path.slice(0, 43) + '…' : path)), el('span', { class: 'openit' }, S.post.open, icon('out', 15))); };
+const outlink = l => { const n = linkName(l); return el('a', { class: 'outlink', href: l, title: l, target: '_blank', rel: 'noopener noreferrer nofollow' }, el('i', {}, icon('link', 20)), el('span', {}, el('b', {}, n.name), n.more && el('small', {}, n.more)), el('span', { class: 'openit' }, S.post.open, icon('out', 15))); };
 /* 作者一栏 */
 function author(w, draw) {
   const p = el('section', { class: 'panel author' });

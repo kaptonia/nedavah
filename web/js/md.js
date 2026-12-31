@@ -25,6 +25,8 @@ function inline(t, deep = 0) {
 const lines = l => l.flatMap((x, i) => i ? [el('br'), ...inline(x)] : inline(x));
 
 /* 平台上的一件：封面、标题、是谁的。按下去原平台 */
+/* 外部链接叫什么：看得出文件名的写文件名，别的写网站与路径 */
+export const linkName = l => { let u; try { u = new URL(l); } catch { return { name: l, more: null }; } const host = u.host.replace(/^www\./, ''); let path = u.pathname.replace(/\/+$/, ''); try { path = decodeURIComponent(path); } catch { } const last = path.split('/').at(-1); if (/[^.]\.[a-z0-9]{1,8}$/i.test(last)) return { name: last, more: host }; return { name: host, more: path ? (path.length > 44 ? path.slice(0, 43) + '…' : path) : null }; };
 export const linkCard = c => el('a', { class: 'xcard' + (['video', 'short', 'live'].includes(c.kind) ? ' film' : ''), href: c.url, target: '_blank', rel: 'noopener noreferrer' }, el('span', { class: 'xpic p-' + c.platform }, icon({ video: 'play', short: 'play', live: 'play', track: 'play', repo: 'branch', gist: 'branch', post: 'chat', artwork: 'image' }[c.kind] || 'link', 30, 1.5), c.thumb && el('img', { src: c.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: e => e.target.remove() }), ['video', 'short', 'live'].includes(c.kind) && el('i', { class: 'playkey' }, icon('play', 24))), el('span', { class: 'xtext' }, el('b', {}, c.title || c.url), el('small', {}, pname(c.platform), c.author && [' · ', el('bdi', {}, c.author), tick(c.root)])));
 
 /* cards：单独成行的链接，站点读过它是什么的，画成卡片 */

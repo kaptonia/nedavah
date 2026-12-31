@@ -30,7 +30,7 @@ export const seen = (box, ms = 200) => Promise.race([wait(ms), Promise.all([...b
 export async function renew(old, fill, ms = 450) { const n = old.cloneNode(false); n.classList.add('soon'); old.after(n); const p = fill(n); await Promise.race([p, wait(ms)]); await seen(n, 150); if (n.isConnected) swap(old, n); return p; }
 const P = {
   info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
-  check: 'M5 12.500l4.500 4.500L19 7.500', x: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', go: 'M9 5l7 7-7 7', down: 'M6 9l6 6 6-6', out: 'M8 16L17 7M9 7h8v8', plus: 'M12 5v14M5 12h14', more: 'M5 12h.01M12 12h.01M19 12h.01', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  check: 'M5 12.500l4.500 4.500L19 7.500', x: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', go: 'M9 5l7 7-7 7', down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6', out: 'M8 16L17 7M9 7h8v8', plus: 'M12 5v14M5 12h14', more: 'M5 12h.01M12 12h.01M19 12h.01', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   home: 'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', chat: 'M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v7a2.500 2.500 0 0 1-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 0 1 4 13.500z', bell: 'M6 16V11a6 6 0 1 1 12 0v5l1.500 2h-15zM10 20.500h4', me: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20c1-3.800 4-5.500 7.500-5.500s6.500 1.700 7.500 5.500',
   company: 'M5 20V5.500A1.500 1.500 0 0 1 6.500 4h6A1.500 1.500 0 0 1 14 5.500V20M14 10h3.500A1.500 1.500 0 0 1 19 11.500V20M3.500 20h17M8.500 8h2M8.500 12h2M8.500 16h2',
   play: 'M8.500 5.800v12.400a.8.800 0 0 0 1.200.7l9.800-6.200a.8.800 0 0 0 0-1.400L9.700 5.100a.8.800 0 0 0-1.200.7z', load: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19.500h14',
