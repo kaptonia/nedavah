@@ -1,0 +1,85 @@
+{
+  "v": "eravon.web.site/1",
+  "name": "nedavah",
+  "logo": "img/nedavah.svg",
+  "logoDark": "img/nedavah-dark.svg",
+  "home": "https://nedavah.xyz/",
+  "back": [
+    "https://nedavah.xyz/"
+  ],
+  "langs": [
+    "zh",
+    "en"
+  ],
+  "chains": {
+    "1": {
+      "name": "Ethereum",
+      "rpc": [
+        "https://ethereum-rpc.publicnode.com",
+        "https://eth-mainnet.public.blastapi.io",
+        "https://rpc.mevblocker.io"
+      ],
+      "logs": "https://logs.galeed.xyz/mainnet"
+    }
+  },
+  "theme": {
+    "light-bg": "#faf8f5",
+    "dark-bg": "#171513",
+    "light-surface": "#ffffff",
+    "dark-surface": "#1f1c19",
+    "light-surface-2": "#f2eee8",
+    "dark-surface-2": "#2b2723",
+    "light-stage": "#fcfaf7",
+    "dark-stage": "#1b1916",
+    "light-lift": "#ffffff",
+    "dark-lift": "#3d3832",
+    "light-ink": "#2b2621",
+    "dark-ink": "#ece7df",
+    "light-ink-2": "#665e55",
+    "dark-ink-2": "#b5ada2",
+    "light-ink-3": "#786f64",
+    "dark-ink-3": "#958c80",
+    "light-line": "#efebe5",
+    "dark-line": "#2a2622",
+    "light-line-strong": "#e2dcd3",
+    "dark-line-strong": "#3d3832",
+    "light-key": "#6b4413",
+    "dark-key": "#e6bd7a",
+    "light-on-key": "#fdf6e9",
+    "dark-on-key": "#2b1d08",
+    "light-accent": "#7f551c",
+    "dark-accent": "#e6bd7a",
+    "light-on-accent": "#ffffff",
+    "dark-on-accent": "#2b1d08",
+    "light-accent-soft": "#fcf5e8",
+    "dark-accent-soft": "#231d15",
+    "light-accent-ink": "#6b4413",
+    "dark-accent-ink": "#f0d6a4",
+    "light-ok-ink": "#2f7a4d",
+    "dark-ok-ink": "#8fcba6",
+    "light-ok-soft": "#eaf5ee",
+    "dark-ok-soft": "#1a2a20",
+    "light-bad-ink": "#b3362d",
+    "dark-bad-ink": "#ee8a82",
+    "light-bad-soft": "#fbeeec",
+    "dark-bad-soft": "#331d1a",
+    "r-m": "12px"
+  },
+  "zikaron": {
+    "app": "nedavah",
+    "roles": {
+      "nedavah": {
+        "zh": "本站账号",
+        "en": "Site account"
+      },
+      "payout": {
+        "zh": "收款地址",
+        "en": "Payout address"
+      },
+      "eravon-seller": {
+        "zh": "小店卖家地址",
+        "en": "Shop seller address"
+      }
+    }
+  }
+}

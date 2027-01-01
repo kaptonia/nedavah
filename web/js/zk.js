@@ -4,6 +4,8 @@ import { store, LANG } from './util.js';
 import { conf } from './session.js';
 const b64 = s => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 export const web = () => conf.zikaron || null;
+/* 身份在网页端、且就在这台浏览器里的人。身份在桌面版的人不引到网页端去写：两处各写一份，上链时会撞在同一个序号上 */
+export const mine = root => !!web() && !!root && store.get('zk.root', null) === root;
 /* back 是本站的路径。mark 只有本站知道：回来时带着它，才是从这里去的那一趟，不是别人给的链接。 */
 export function to(o, back) {
   const u = new URL(web()), q = u.searchParams; for (const [k, v] of Object.entries(o)) for (const x of [v].flat()) if (x) q.append(k, x);

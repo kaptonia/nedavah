@@ -27,6 +27,7 @@ pub async fn apart(State(app): S, r: Request, next: Next) -> Response {
     if z.origin.starts_with("https:") { set("strict-transport-security", "max-age=31536000; includeSubDomains") }
     set("x-robots-tag", "noindex, nofollow");
     // Anyone may check these files against the published checksum: nothing on the way may touch them.
-    if h.get(header::CACHE_CONTROL).is_some_and(|v| v == "no-cache") { h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform")); }
+    // The program is large and may be compressed on the way; what comes out is the same bytes.
+    if h.get(header::CONTENT_TYPE).is_none_or(|v| v != "application/wasm") && h.get(header::CACHE_CONTROL).is_some_and(|v| v == "no-cache") { h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform")); }
     res
 }

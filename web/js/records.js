@@ -1,18 +1,18 @@
 /* 源文件记录：每个版本是创作者账本里的一个条目，由站点读链核验。发布时可以附上，之后随时添加。源文件本身不上传。 */
 import { el, put, api, icon, btn, S, why, toast, empty, bones, act, errLine, clearErr, field, sheet, menu, confirm, short, copyKey, full } from './util.js';
 import { live } from './live.js';
-import { onMe } from './session.js';
+import { onMe, me } from './session.js';
 import { title, go } from './main.js';
 import { pick } from './work.js';
 import { chainOf, txLink } from './wallet.js';
-import { web, to } from './zk.js';
+import { web, to, mine } from './zk.js';
 
 /* 选记录包，再勾选要放的版本，各写一句说明 */
 export function chooser(quiet, work) {
   const f = pick({ accept: '.zkit,.zkgrant,.json,.zk1,.entry', many: true, text: S.recs.file }), list = el('div', { class: 'recpick' }), err = el('p', { class: 'hint warnline', role: 'alert' }), on = new Map(); let all = [], sent = [];
   const draw = () => put(list, all.length > 1 && el('div', { class: 'bar' }, el('small', {}, S.recs.picked(on.size, all.length)), btn(on.size === all.length ? S.badge.noneAll : S.badge.all, () => { if (on.size === all.length) on.clear(); else for (const r of all) if (!on.has(r.entry)) on.set(r.entry, r.note || ''); draw(); }, 'ghost sm')), all.map(r => { const yes = on.has(r.entry), i = yes && el('input', { class: 'inp', name: 'label', maxlength: 60, placeholder: S.recs.labelHint, 'aria-label': S.recs.label, value: on.get(r.entry), oninput: e => on.set(r.entry, e.target.value) }); return el('div', { class: 'recone' }, el('button', { type: 'button', class: 'opt', role: 'checkbox', 'aria-checked': String(yes), onclick: () => { yes ? on.delete(r.entry) : on.set(r.entry, r.note || ''); draw(); } }, el('span', { class: 'v' }, el('b', {}, r.note || short(r.content)), el('small', {}, r.ledger && S.recs.ledger(r.ledger) + ' · ', S.recs.entry(r.seq), ' · ', el('span', { class: 'mono' }, short(r.content)))), el('i', { class: 'boxy' }, icon('check', 14, 3))), i); }));
   f.onchange = async () => { put(err); try { sent = await f.bytes(); const r = await api('/records/look', { method: 'POST', body: { files: sent } }); all = r.records; on.clear(); if (all.length === 1) on.set(all[0].entry, all[0].note || ''); } catch (e) { all = []; sent = []; on.clear(); put(err, why(e)); } draw(); };
-  return { node: el('div', { class: 'stack' }, f.node, !quiet && el('p', { class: 'hint' }, S.recs.say), web() && el('a', { class: 'linkbtn', href: to({ do: 'record', ref: work }), target: '_blank', rel: 'noopener' }, S.recs.web, icon('out', 14)), err, list), get any() { return on.size > 0; }, chosen: () => { if (all.length && !on.size) throw { say: S.recs.none }; return on.size ? { files: sent, entries: all.filter(r => on.has(r.entry)).map(r => ({ entry: r.entry, label: on.get(r.entry) })) } : null; } };
+  return { node: el('div', { class: 'stack' }, f.node, !quiet && el('p', { class: 'hint' }, S.recs.say), web() && (!me.v?.root || mine(me.v.root)) && el('a', { class: 'linkbtn', href: to({ do: 'record', ref: work }), target: '_blank', rel: 'noopener' }, S.recs.web, icon('out', 14)), err, list), get any() { return on.size > 0; }, chosen: () => { if (all.length && !on.size) throw { say: S.recs.none }; return on.size ? { files: sent, entries: all.filter(r => on.has(r.entry)).map(r => ({ entry: r.entry, label: on.get(r.entry) })) } : null; } };
 }
 export function add(work, done) { const c = chooser(false, work), s = sheet({ title: S.recs.add, body: [c.node, errLine()], foot: [btn(S.cancel, () => s.close()), act(S.add, async () => { clearErr(s.box); const body = c.chosen(); if (!body) throw { say: S.rec.none }; await api(`/works/${work}/records`, { method: 'POST', body }); s.close(); done(); })] }); }
 
