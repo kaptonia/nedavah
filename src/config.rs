@@ -42,6 +42,8 @@ pub struct Config {
     pub rehearsal: Option<Rehearsal>,
     /// Zikaron's web client, on a host of its own.
     pub zikaron: Option<Client>,
+    /// Eravon's web client, for buyers without the app; likewise.
+    pub eravon: Option<Client>,
 }
 
 /// What a rehearsal site has beside the ordinary one: made-up platform accounts, windows counted in
@@ -51,7 +53,7 @@ pub struct Config {
 pub struct Rehearsal { pub token: String }
 impl std::fmt::Debug for Rehearsal { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Rehearsal") } }
 
-/// Zikaron's web client: files and nothing else. It keeps an identity's keys in the reader's
+/// A web client of the family: files and nothing else. It keeps the reader's keys in the reader's
 /// browser, so it stands on a host apart, out of reach of the site's own pages. Until its files are
 /// there the host sends people on to the site, and the site does not speak of it.
 #[derive(Debug, Clone, Deserialize)]
@@ -59,7 +61,7 @@ impl std::fmt::Debug for Rehearsal { fn fmt(&self, f: &mut std::fmt::Formatter<'
 pub struct Client {
     pub origin: String,
     pub files: PathBuf,
-    /// Where it may read from: nodes of the chain and the log index.
+    /// Where its pages may reach: nodes of the chains, the log index, relays and file servers.
     pub reads: Vec<String>,
 }
 impl Client {
@@ -153,14 +155,16 @@ impl Config {
         c.guild.address = c.guild.address.to_lowercase();
         for a in &mut c.admins { *a = a.to_lowercase(); }
         c.origin = c.origin.trim_end_matches('/').to_string();
-        if let Some(z) = &mut c.zikaron {
-            let plain = |u: &str| url::Url::parse(u).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null");
-            z.origin = plain(&z.origin).context("zikaron.origin: scheme, host and port")?;
-            if z.origin == c.origin { bail!("zikaron.origin: a host apart from the site's own"); }
-            if !c.sample && !z.origin.starts_with("https:") { bail!("zikaron.origin: https"); }
-            for r in &mut z.reads { *r = plain(r).with_context(|| format!("zikaron.reads: {r}"))?; }
+        let plain = |u: &str| url::Url::parse(u).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null");
+        for (k, z) in [("zikaron", &mut c.zikaron), ("eravon", &mut c.eravon)] {
+            let Some(z) = z else { continue };
+            z.origin = plain(&z.origin).with_context(|| format!("{k}.origin: scheme, host and port"))?;
+            if z.origin == c.origin { bail!("{k}.origin: a host apart from the site's own"); }
+            if !c.sample && !z.origin.starts_with("https:") { bail!("{k}.origin: https"); }
+            for r in &mut z.reads { *r = plain(r).with_context(|| format!("{k}.reads: {r}"))?; }
             z.reads.sort(); z.reads.dedup();
         }
+        if let (Some(a), Some(b)) = (&c.zikaron, &c.eravon) { if a.origin == b.origin { bail!("eravon.origin: a host apart from Zikaron's"); } }
         Ok(c)
     }
     pub fn secret_bytes(&self) -> Option<[u8; 32]> {

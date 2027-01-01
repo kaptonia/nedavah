@@ -1,8 +1,8 @@
 diff --git a/src/listing.rs b/src/listing.rs
-index 50ff7ea..540805a 100644
+index 4f54e7c..3b48126 100644
 --- a/src/listing.rs
 +++ b/src/listing.rs
-@@ -331,6 +331,8 @@ pub struct Listing {
+@@ -337,6 +337,8 @@ pub struct Listing {
      pub delivery: Option<String>,
      pub delivery_sha: String,
      pub guild_ok: bool,
@@ -11,7 +11,7 @@ index 50ff7ea..540805a 100644
      /// `0x` + sha256 of the terms with what differs from chain to chain and posting to
      /// posting taken out (`content_digest`).
      pub content_sha: String,
-@@ -703,6 +705,18 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
+@@ -709,6 +711,18 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
          gs.iter()
              .any(|g| g.get("pointer").and_then(Value::as_str).is_some_and(|x| x.eq_ignore_ascii_case(&pointer)))
      });
@@ -30,7 +30,7 @@ index 50ff7ea..540805a 100644
      let (market, title, description, refs) = match &goods {
          Some(g) => {
              let (title, description, refs) = split_goods(g);
-@@ -742,6 +756,7 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
+@@ -748,6 +762,7 @@ pub fn read(p: &Posting, usdc: &str, guild: &str) -> Result<Listing, &'static st
          delivery,
          delivery_sha,
          guild_ok,
@@ -38,3 +38,49 @@ index 50ff7ea..540805a 100644
          content_sha: content_digest(&t, p.chain),
          text_ok,
          market,
+diff --git a/src/receipts.rs b/src/receipts.rs
+index 8404513..f0119c0 100644
+--- a/src/receipts.rs
++++ b/src/receipts.rs
+@@ -78,19 +78,19 @@ pub fn routes() -> Router<Arc<App>> {
+ pub struct Receipt {
+     pub terms_hash: String,
+     candidate: u64,
+-    buyer_key: String,
++    pub buyer_key: String,
+     buyer_payout: String,
+     pub open_by: u64,
+-    prev: String,
++    pub prev: String,
+     /// The buyer's signature on the order; empty where the buyer is a contract that consents by a
+     /// call.
+-    sig: String,
++    pub sig: String,
+     pub text: String,
+ }
+ 
+ impl Receipt {
+     /// Whether the buyer's key signed the order this receipt makes, on this chain.
+-    fn signed(&self, chain: u64, case: &[u8; 32]) -> bool {
++    pub fn signed(&self, chain: u64, case: &[u8; 32]) -> bool {
+         let shape = self.sig.starts_with("0x") && (self.sig.ends_with("1b") || self.sig.ends_with("1c"));
+         shape
+             && order_digest(chain, case)
+@@ -354,7 +354,7 @@ async fn terms_of(app: &Arc<App>, terms_hash: &str, seller: &str) -> ApiResult<M
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+-enum Held {
++pub enum Held {
+     /// The price is there and the case is not open.
+     Paid,
+     /// Less than the price is there: how much, in the token's units.
+@@ -368,7 +368,7 @@ enum Held {
+ /// How an order at its deployed contract stands, from the first words of `status()`, the
+ /// sixteen the standard answers: its phase, its seats and the panel it drew from. None: the
+ /// contract stands and nothing was ever opened or ended in it by a call that sets the phase.
+-fn stands(words: &[[u8; 32]]) -> Option<Held> {
++pub fn stands(words: &[[u8; 32]]) -> Option<Held> {
+     let zero = |i: usize| words.get(i).is_some_and(|w| w.iter().all(|b| *b == 0));
+     match words.first().and_then(num::word_u64) {
+         Some(0) => None,

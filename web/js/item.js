@@ -6,6 +6,7 @@ import { title, go } from './main.js';
 import { pic, ask, price } from './shop.js';
 import { lines, others } from './bench.js';
 import { report } from './report.js';
+import { web, noApp, last, went, byWeb } from './erv.js';
 import { payHref, bare as own, sheetOf, USES, HOWS, chosen, returnsText, filesText, stagesText } from './goods.js';
 import { place, places, LANDS, pickPlace } from './places.js';
 export const ERAVON = 'https://github.com/kaptonia/eravon/releases';
@@ -55,11 +56,19 @@ export const facts = l => el('dl', { class: 'facts' }, l.filter(Boolean).map(([k
 /* 固定条文，写进了条款的才列 */
 export const clauses = (t, kind) => { const c = chosen(t); return [kind === 'goods' && c.returns !== undefined && [S.make.returns, returnsText(c.returns, LANG), 1], c.use && [S.shop.refund, filesText(LANG), 1], c.use && [S.make.scope, S.make.uses[USES.indexOf(c.use)]]].filter(Boolean); };
 export const dealRows = d => [[S.make.must, el('span', { class: 'prewrap' }, d.must), 1], [S.make.revise, d.revise + ' ' + S.make.times + (d.over ? ` · ${S.make.reviseOver} ${d.over}` : '')], [S.make.use, S.make.uses[USES.indexOf(d.use)]], [S.make.how, S.make.hows[HOWS.indexOf(d.how)]], d.grant && [S.grant.title, S.make.grant], d.stage && [S.shop.refund, stagesText(LANG), 1]];
-/* 付一段：去 Eravon 付，付完把收据交给卖家，订单才开得了案 */
+/* 付一段：去 Eravon 付，网页端或应用；付完带着收据回来，由这里交给卖家，订单才开得了案 */
 export function buy({ link, links, ship, item, stage, root }) {
   /* 几条链都收：先选押金够的那条，买家可以换 */
-  const back = location.origin + '/orders?paid=1', all = links?.length ? links : [{ payLink: link }]; let on = all.find(l => l.backed !== false) || all[0]; const pay = el('a', { class: 'btn primary lg full' }, S.shop.go), aim = () => { link = on.payLink; pay.href = payHref(link, { ship, back }); }, r = el('textarea', { class: 'ta mono', rows: 3, name: 'receipt', spellcheck: 'false', placeholder: 'eravon-receipt:…' });
-  const s = sheet({ title: stage.stage > 1 || item?.phases?.length > 1 ? `${item.title} · ${stage.title}` : item.title, body: [el('p', { class: 'price center' }, stage.price, el('small', {}, ' USDC')), all.length > 1 && el('div', { class: 'field' }, el('span', {}, S.pay.chain), seg(all.filter(l => l.backed !== false).map(l => [l.chain, (c => LANG === 'zh' ? c?.name : c?.nameEn)(conf.shops.find(c => c.id === l.chain)) || String(l.chain)]), on.chain, k => { on = all.find(l => l.chain === k); aim(); })), pay, linkKey(() => pay.href), el('p', { class: 'hint center' }, S.shop.noApp, ' ', el('a', { href: ERAVON, target: '_blank', rel: 'noopener noreferrer' }, S.shop.install)), conf.sample && act(S.stage.pay, async () => { const x = await api('/sample/pay', { method: 'POST', body: { link } }); r.value = x.receipt; }, 'sm full'), field(S.shop.receipt, r), errLine()], foot: [btn(S.close, () => s.close()), act(S.shop.receiptSend, async () => { clearErr(s.box); if (!r.value.trim()) return r.focus(); const o = await relay(r.value.trim()); s.close(); toast(S.shop.receiptOk); go(`/orders/${o.chain}/${o.order}`); })] }); aim();
+  const back = location.origin + '/orders?paid=1', all = links?.length ? links : [{ payLink: link }]; let on = all.find(l => l.backed !== false) || all[0];
+  const key = k => el('a', { class: 'btn lg full', 'data-pay': k, onclick: () => went(k) }, k === 'web' ? S.shop.byWeb : web() ? S.shop.byApp : S.shop.go), keys = [web() && key('web'), !(noApp && web()) && key('app')].filter(Boolean); if (last() === 'app') keys.reverse(); keys[0].classList.add('primary'); const app = keys.find(k => k.dataset.pay === 'app');
+  const aim = () => { link = on.payLink; const h = payHref(link, { ship, back }); for (const k of keys) k.href = k.dataset.pay === 'web' ? byWeb(h) : h; }, r = el('textarea', { class: 'ta mono', rows: 3, name: 'receipt', spellcheck: 'false', 'aria-label': S.shop.receipt, placeholder: 'eravon-receipt:…' }), repo = el('a', { href: 'https://github.com/kaptonia/eravon', target: '_blank', rel: 'noopener noreferrer' }, S.be.source, icon('out', 13)), get = app && el('p', { class: 'hint center' }, S.shop.noApp, ' ', el('a', { href: ERAVON, target: '_blank', rel: 'noopener noreferrer' }, S.shop.install));
+  const hand = el('details', { class: 'proof', open: !web() }, el('summary', {}, icon('file', 16), S.shop.noBack, icon('down', 16)), el('div', { class: 'stack' }, field(S.shop.receipt, r), act(S.shop.receiptSend, async () => { clearErr(s.box); if (!r.value.trim()) return r.focus(); const o = await relay(r.value.trim()); s.close(); said(o); go(`/orders/${o.chain}/${o.order}`); }, 'full'), errLine()));
+  const s = sheet({ title: stage.stage > 1 || item?.phases?.length > 1 ? `${item.title} · ${stage.title}` : item.title, body: [el('p', { class: 'price center' }, stage.price, el('small', {}, ' USDC')), all.length > 1 && el('div', { class: 'field' }, el('span', {}, S.pay.chain), seg(all.filter(l => l.backed !== false).map(l => [l.chain, (c => LANG === 'zh' ? c?.name : c?.nameEn)(conf.shops.find(c => c.id === l.chain)) || String(l.chain)]), on.chain, k => { on = all.find(l => l.chain === k); aim(); })), el('div', { class: 'stack' }, keys), app && linkKey(() => app.href), get, web() && el('p', { class: 'hint' }, S.shop.webSay, ' ', repo), conf.sample && act(S.stage.pay, async () => { const x = await api('/sample/pay', { method: 'POST', body: { link } }); r.value = x.receipt; hand.open = true; }, 'sm full'), hand], foot: [btn(S.close, () => s.close())] }); aim();
 }
-/* 收据交给卖家；订单地址记在这台设备上 */
-export async function relay(receipt) { const o = (await api('/shop/receipts', { method: 'POST', body: { receipt } })).orders, l = store.get('orders', []); for (const x of o) if (!l.some(y => y.order === x.order)) l.unshift(x); store.set('orders', l.slice(0, 200)); return o[0]; }
+/* 收据交给本站：货款到了就转给卖家，没到先收着。订单地址记在这台设备上，连同是在哪一处付的 */
+export async function relay(receipt) {
+  const all = (await api('/shop/receipts', { method: 'POST', body: { receipt } })).orders, o = all[0], l = store.get('orders', []), by = last();
+  if (o.state === 'lapsed' || (o.state === 'late' && !l.some(y => y.order === o.order))) throw { say: S.ord[o.state] }; if (o.state === 'unpaid' && !o.kept) throw { say: S.ord.waitPay };
+  for (const x of all) if (!l.some(y => y.order === x.order)) l.unshift({ chain: x.chain, order: x.order, by }); store.set('orders', l.slice(0, 200)); return o;
+}
+export const said = o => toast(o.state === 'unpaid' ? S.shop.receiptKept : S.shop.receiptOk);

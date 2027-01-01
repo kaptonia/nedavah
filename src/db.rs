@@ -20,6 +20,8 @@ impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let c = Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;")?;
+        // Receipts once had no time to open and no mark of being paid, and the account on them.
+        if c.prepare("SELECT 1 FROM pragma_table_info('receipts') WHERE name='account'")?.exists([])? { c.execute_batch("CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address)); INSERT OR IGNORE INTO purchases SELECT account,chain,order_address,at FROM receipts WHERE account IS NOT NULL; DROP TABLE receipts;")?; }
         c.execute_batch(SCHEMA)?;
         // What the site already keeps is brought along: a column added since then.
         for (table, column, kind) in [("shops", "panel", "TEXT")] {
@@ -181,5 +183,10 @@ CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, n
 CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);
 CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
+-- Receipts of orders whose cases are not open (receipts.rs). `box` is sealed, `buyer` a keyed hash.
+CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
+CREATE INDEX IF NOT EXISTS receipts_buyer ON receipts(buyer);
+-- Orders an account handed the receipt of in: its purchases, on whatever device.
+CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address));
+CREATE INDEX IF NOT EXISTS purchases_order ON purchases(order_address);
 "#;

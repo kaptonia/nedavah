@@ -75,3 +75,10 @@ confirmations = 30
 # origin = "https://zikaron.example.org"
 # files = "client"
 # reads = ["https://ethereum-rpc.publicnode.com"]   # what its pages may read from
+
+# Eravon's web client, for buyers without the app, the same way. `reads` is what the line in its own
+# README prints for the site.json put beside it, and the relays and file servers of its messages.
+# [eravon]
+# origin = "https://eravon.example.org"
+# files = "eravon"
+# reads = ["https://ethereum-rpc.publicnode.com", "https://api.cow.fi", "https://example.org", "wss://nos.lol"]

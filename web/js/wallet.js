@@ -11,12 +11,12 @@ export async function wallets() {
 export class WalletError extends Error { constructor(say) { super(say); this.say = say; } }
 const code = e => e?.code ?? e?.data?.originalError?.code;
 /* 钱包的各种拒绝，换成一句能照着做的话 */
-export function told(e) {
+export function told(e, paying = true) {
   if (e instanceof WalletError) return e; const m = String(e?.data?.message || e?.message || ''), c = code(e);
-  if (c === 4001 || /denied|rejected|cancel/i.test(m)) return new WalletError(S.w.denied); if (c === -32002) return new WalletError(S.w.pending); if (/insufficient funds|gas required exceeds/i.test(m)) return new WalletError(S.w.noGas); if (/exceeds balance/i.test(m)) return new WalletError(S.w.noUsdc);
+  if (c === 4001 || /denied|rejected|cancel/i.test(m)) return new WalletError(paying ? S.w.denied : S.w.refused); if (c === -32002) return new WalletError(S.w.pending); if (/insufficient funds|gas required exceeds/i.test(m)) return new WalletError(S.w.noGas); if (/exceeds balance/i.test(m)) return new WalletError(S.w.noUsdc);
   if (c === 4900 || c === 4901) return new WalletError(S.w.offline); console.error(e); return new WalletError(S.w.failed);
 }
-const ask = async (p, method, params) => { try { return await p.request({ method, ...(params ? { params } : {}) }); } catch (e) { throw told(e); } };
+const ask = async (p, method, params) => { try { return await p.request({ method, ...(params ? { params } : {}) }); } catch (e) { throw told(e, method === 'eth_sendTransaction'); } };
 export async function connect(w) { const a = await ask(w.p, 'eth_requestAccounts'); if (!a?.[0]) throw new WalletError(S.w.locked); await new Promise(r => setTimeout(r, 500)); return a[0].toLowerCase(); }
 export const signText = (w, from, text) => ask(w.p, 'personal_sign', ['0x' + K.hex(new TextEncoder().encode(text)), from]);
 /* 有结构的签名：钱包里逐项列出签的是什么 */
@@ -25,7 +25,7 @@ const chainNow = async w => parseInt(await ask(w.p, 'eth_chainId'), 16);
 export async function useChain(w, c) {
   if (await chainNow(w) === c.id) return; const id = '0x' + c.id.toString(16);
   try { await w.p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: id }] }); }
-  catch (e) { if (code(e) !== 4902 && !/unrecognized chain/i.test(e?.message || '')) throw told(e); await ask(w.p, 'wallet_addEthereumChain', [{ chainId: id, chainName: c.nameEn, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: c.rpc, ...(c.explorer ? { blockExplorerUrls: [c.explorer] } : {}) }]); }
+  catch (e) { if (code(e) !== 4902 && !/unrecognized chain/i.test(e?.message || '')) throw told(e, false); await ask(w.p, 'wallet_addEthereumChain', [{ chainId: id, chainName: c.nameEn, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: c.rpc, ...(c.explorer ? { blockExplorerUrls: [c.explorer] } : {}) }]); }
   if (await chainNow(w) !== c.id) throw new WalletError(S.w.wrongChain(c.name));
 }
 /* ---------- 直接读链：页面自己问节点，不经站点 */

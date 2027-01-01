@@ -1,0 +1,60 @@
+{
+  "v": "eravon.web.site/1",
+  "name": "nedavah",
+  "logo": "img/nedavah.svg",
+  "logoDark": "img/nedavah-dark.svg",
+  "home": "https://nedavah.xyz/",
+  "back": [
+    "https://nedavah.xyz/"
+  ],
+  "langs": [
+    "zh",
+    "en"
+  ],
+  "chains": {
+    "1": {
+      "name": "Ethereum",
+      "rpc": [
+        "https://ethereum-rpc.publicnode.com",
+        "https://eth-mainnet.public.blastapi.io",
+        "https://rpc.mevblocker.io"
+      ],
+      "logs": "https://logs.galeed.xyz/mainnet"
+    },
+    "10": {
+      "name": "OP Mainnet",
+      "rpc": [
+        "https://mainnet.optimism.io",
+        "https://optimism-rpc.publicnode.com",
+        "https://optimism.drpc.org"
+      ],
+      "logs": "https://logs.galeed.xyz/optimism"
+    },
+    "8453": {
+      "name": "Base",
+      "rpc": [
+        "https://mainnet.base.org",
+        "https://base-rpc.publicnode.com",
+        "https://base.drpc.org"
+      ],
+      "logs": "https://logs.galeed.xyz/base"
+    }
+  },
+  "theme": {
+    "brand": {
+      "light": "#6b4413",
+      "dark": "#e6bd7a"
+    },
+    "corner": "12px"
+  },
+  "eravon": {
+    "trading": true,
+    "relays": [],
+    "fileHosts": [],
+    "api": {
+      "receipts": "https://nedavah.xyz/api/shop/receipts",
+      "orders": "https://nedavah.xyz/api/shop/receipts",
+      "notifyBind": ""
+    }
+  }
+}

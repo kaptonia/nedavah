@@ -75,3 +75,8 @@ confirmations = 3
 origin = "https://zikaron-campaign.nedavah.xyz"
 files = "/usr/local/share/nedavah-campaign/zikaron"
 reads = ["https://ethereum-sepolia-rpc.publicnode.com", "https://rpc.sepolia.ethpandaops.io", "https://sepolia.gateway.tenderly.co", "https://logs.galeed.xyz"]
+
+[eravon]
+origin = "https://eravon-campaign.nedavah.xyz"
+files = "/usr/local/share/nedavah-campaign/eravon"
+reads = ["https://ethereum-sepolia-rpc.publicnode.com", "https://rpc.sepolia.ethpandaops.io", "https://sepolia.gateway.tenderly.co", "https://sepolia.optimism.io", "https://optimism-sepolia-rpc.publicnode.com", "https://optimism-sepolia.gateway.tenderly.co", "https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.gateway.tenderly.co", "https://logs.galeed.xyz", "https://campaign.nedavah.xyz", "https://api.cow.fi", "wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net", "wss://nostr.mom", "https://nostr.download", "https://files.sovbit.host"]

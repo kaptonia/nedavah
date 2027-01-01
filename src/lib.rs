@@ -23,6 +23,7 @@ pub mod notes;
 pub mod pictures;
 pub mod posts;
 pub mod projects;
+pub mod receipts;
 pub mod rehearsal;
 pub mod resolve;
 pub mod shop;
@@ -94,6 +95,7 @@ impl App {
         if self.cfg.companies { tokio::spawn(members::run(self.clone())); }
         tokio::spawn(grants::watch(self.clone()));
         tokio::spawn(shop::run(self.clone()));
+        tokio::spawn(receipts::run(self.clone()));
         tokio::spawn(web::sweep(self.clone()));
     }
 }

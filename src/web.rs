@@ -1,7 +1,7 @@
 //! Routes, headers, who is asking, static files, the live stream.
 use crate::db::{now, now_ms};
 use crate::error::{self as err, Api, ApiError};
-use crate::{accounts, arbiters, card, badges, chat, comments, company, grants, members, moderation, monthly, notes, posts, projects, shop, terms, support, works, App};
+use crate::{accounts, arbiters, card, badges, chat, comments, company, grants, members, moderation, monthly, notes, posts, projects, receipts, shop, terms, support, works, App};
 use akhuzan_market::crypto::{hex_encode, sha256};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
@@ -68,9 +68,18 @@ impl Limits {
     pub fn take(&self, who: &str, what: &'static str, most: u32) -> bool {
         let m = now() / 60;
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if g.len() > 50_000 { g.retain(|_, v| v.0 == m) }
+        if g.len() > 50_000 { g.retain(|_, v| v.0 == m || v.0 == -(now() / 86_400)) }
         let e = g.entry((who.to_string(), what)).or_insert((m, 0));
         if e.0 != m { *e = (m, 0) }
+        e.1 += 1;
+        e.1 <= most
+    }
+    /// The same over a day. Kept beside the minutes, below zero.
+    pub fn take_day(&self, who: &str, what: &'static str, most: u32) -> bool {
+        let d = -(now() / 86_400);
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let e = g.entry((who.to_string(), what)).or_insert((d, 0));
+        if e.0 != d { *e = (d, 0) }
         e.1 += 1;
         e.1 <= most
     }
@@ -87,12 +96,23 @@ async fn guard(State(app): S, mut r: Request, next: Next) -> Response {
     let free = r.uri().path().starts_with("/api/shop/images/") && !write;
     // Many people may share one address, a phone network's for instance.
     let most = if write { 300 } else { 1500 } * if app.cfg.sample { 10 } else { 1 };
-    if r.uri().path().starts_with("/api/") && !free && !app.limits.take(&who, if write { "write" } else { "read" }, most) { return headers(&app, err::coded(429, "E_RATE").into_response(), true) }
-    r.extensions_mut().insert(Visitor(who));
+    r.extensions_mut().insert(Visitor(who.clone()));
+    // Eravon's web client hands receipts in and asks for a buyer's own, from its own origin and no other.
+    let from = r.headers().get(header::ORIGIN).cloned().filter(|o| r.uri().path().starts_with("/api/shop/receipts") && app.cfg.eravon.as_ref().is_some_and(|e| o == e.origin.as_str()));
+    if let (Some(o), true) = (&from, r.method() == Method::OPTIONS) { return crossing(headers(&app, StatusCode::NO_CONTENT.into_response(), true), o.clone()) }
+    if r.uri().path().starts_with("/api/") && !free && !app.limits.take(&who, if write { "write" } else { "read" }, most) { let res = headers(&app, err::coded(429, "E_RATE").into_response(), true); return match from { Some(o) => crossing(res, o), None => res } }
     let (api, apart) = (r.uri().path().starts_with("/api/"), r.uri().path() == "/js/apart.js");
     let mut res = headers(&app, next.run(r).await, api);
+    if let Some(o) = from { res = crossing(res, o) }
     // Where a reader's own code runs: it reaches no network, no page and nothing kept.
     if apart { res.headers_mut().insert("content-security-policy", HeaderValue::from_static("default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'")); }
+    res
+}
+/// What lets a page of another origin read the answer. Nothing that identifies a reader goes along.
+fn crossing(mut res: Response, origin: HeaderValue) -> Response {
+    let h = res.headers_mut();
+    h.insert("access-control-allow-origin", origin);
+    for (k, v) in [("access-control-allow-methods", "POST"), ("access-control-allow-headers", "content-type"), ("access-control-max-age", "600"), ("vary", "origin")] { h.insert(k, HeaderValue::from_static(v)); }
     res
 }
 #[derive(Clone)]
@@ -186,7 +206,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/shops/{root}/items/{id}", get(shop::item)).route("/shops/{root}/items/{id}/now", get(shop::now_of)).route("/shops/{root}/offers/{number}", get(shop::offer))
         .route("/shop/images", post(shop::image).layer(DefaultBodyLimit::max(9 << 20))).route("/shop/images/{sha}", get(shop::picture))
         .route("/shop/orders", get(shop::orders)).route("/shop/orders/{chain}/{address}", get(shop::order))
-        .route("/shop/receipts", post(shop::receipt))
+        .route("/shop/receipts", post(receipts::hand_in)).route("/shop/receipts/challenge", post(receipts::challenge)).route("/shop/receipts/fetch", post(receipts::fetch))
         .route("/rehearsal/state", get(crate::rehearsal::state)).route("/rehearsal/platform/{verb}", post(crate::rehearsal::platform))
         .route("/ahead", post(ahead)).route("/sample/{*rest}", post(sample).layer(DefaultBodyLimit::max(24 << 20)))
         .fallback(|| async { err::missing("no such endpoint") });
@@ -205,7 +225,7 @@ pub fn router(app: Arc<App>) -> Router {
 async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
-    json!({"origin": c.origin, "sample": c.sample, "rehearsal": c.rehearsal.is_some(), "companies": c.companies, "now": now(), "zikaron": c.zikaron.as_ref().filter(|z| z.there()).map(|z| &z.origin),
+    json!({"origin": c.origin, "sample": c.sample, "rehearsal": c.rehearsal.is_some(), "companies": c.companies, "now": now(), "zikaron": c.zikaron.as_ref().filter(|z| z.there()).map(|z| &z.origin), "eravon": c.eravon.as_ref().filter(|z| z.there()).map(|z| &z.origin),
         "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "monthly": x.monthly})).collect::<Vec<_>>(),
         "shops": c.shops.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "explorer": x.explorer})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})

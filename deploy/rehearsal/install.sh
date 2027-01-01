@@ -15,11 +15,11 @@ case "$N" in '') PORT=8791 ;; 2) PORT=8792 ;; *) echo "which one: nothing or 2" 
 HERE=$(cd "$(dirname "$0")" && pwd) NAME=nedavah-campaign$N; S=/usr/local/share/$NAME
 random() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 # The files are written for the first; the other is the same under its own name.
-own() { sed -e "s/nedavah-campaign/$NAME/g" -e "s/127\.0\.0\.1:8791/127.0.0.1:$PORT/" -e "s#//campaign\.#//campaign$N.#" -e "s#//zikaron-campaign\.#//zikaron-campaign$N.#" "$1"; }
+own() { sed -e "s/nedavah-campaign/$NAME/g" -e "s/127\.0\.0\.1:8791/127.0.0.1:$PORT/" -e "s#//campaign\.#//campaign$N.#" -e "s#//zikaron-campaign\.#//zikaron-campaign$N.#" -e "s#//eravon-campaign\.#//eravon-campaign$N.#" "$1"; }
 id $NAME >/dev/null 2>&1 || useradd --system --home-dir /var/lib/$NAME --shell /usr/sbin/nologin $NAME
 install -d -m 0750 -o root -g $NAME /etc/$NAME
 install -d -m 0700 -o $NAME -g $NAME /var/lib/$NAME
-install -d -m 0755 $S $S/zikaron
+install -d -m 0755 $S $S/zikaron $S/eravon
 if [ ! -f /etc/$NAME/config.toml ]; then
   (umask 077; own "$HERE/config.toml" | sed -e "s/^secret = .*/secret = \"$(random)\"/" -e "s/^token = .*/token = \"$(random)\"/" > /etc/$NAME/config.toml)
   chown root:$NAME /etc/$NAME/config.toml; chmod 0640 /etc/$NAME/config.toml

@@ -6,11 +6,12 @@ use crate::accounts::notice;
 use crate::arbiters::{self, Seat};
 use crate::config::Config;
 use crate::db::now;
-use crate::error::{self as err, Api, ApiError};
+use crate::error::{self as err, Api};
 use crate::identity::{self, Author};
+use crate::receipts;
 use crate::web::{limit, Me, Maybe, S};
 use crate::App;
-use akhuzan_market::{consts, crypto, db::Store, derive, index::{Follower, Net}, listing, receipts, rpc::Rpc};
+use akhuzan_market::{consts, crypto, db::Store, derive, index::{Follower, Net}, rpc::{http_client, Rpc}};
 use anyhow::{anyhow, Result};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -28,16 +29,18 @@ type Market = akhuzan_market::config::Config;
 pub struct Kernel {
     cfg: Option<Market>,
     store: Option<Arc<Store>>,
+    /// Each chain shops are on: its nodes and its USDC.
+    nets: Vec<(u64, Rpc, String)>,
     /// What the chain says, whoever is to judge.
     snap: RwLock<Option<Arc<derive::Snapshot>>>,
     funds: Mutex<HashMap<(u64, String), (i64, u128)>>,
-    seal: crypto::RecordCipher,
+    pub seal: crypto::RecordCipher,
 }
 
 impl Kernel {
     pub fn new(c: &Config) -> Result<Kernel> {
         let seal = crypto::RecordCipher::new(&c.secret_bytes().unwrap_or_default());
-        if c.shops.is_empty() { return Ok(Kernel { cfg: None, store: None, snap: RwLock::default(), funds: Mutex::default(), seal }) }
+        if c.shops.is_empty() { return Ok(Kernel { cfg: None, store: None, nets: vec![], snap: RwLock::default(), funds: Mutex::default(), seal }) }
         let dir = c.data.join("shops");
         std::fs::create_dir_all(&dir)?;
         let q = |s: &str| json!(s).to_string();
@@ -51,9 +54,14 @@ impl Kernel {
         let mut m = Market::parse(&t).map_err(|e| anyhow!("the trading kernel's configuration: {e:#}"))?;
         m.guild.address = "*".into();
         let store = Store::open(&m.db_path(), 2)?;
-        Ok(Kernel { cfg: Some(m), store: Some(store), snap: RwLock::default(), funds: Mutex::default(), seal })
+        let nets = m.chains.iter().map(|c| Ok((c.id, Rpc::new(http_client(Duration::from_secs(12))?, c.rpc.clone()), c.usdc.clone()))).collect::<Result<_>>()?;
+        Ok(Kernel { cfg: Some(m), store: Some(store), nets, snap: RwLock::default(), funds: Mutex::default(), seal })
     }
     fn snap(&self) -> Option<Arc<derive::Snapshot>> { self.snap.read().ok()?.clone() }
+    pub fn store(&self) -> Option<&Arc<Store>> { self.store.as_ref() }
+    pub fn net(&self, chain: u64) -> Option<(&Rpc, &str)> { self.nets.iter().find(|n| n.0 == chain).map(|n| (&n.1, n.2.as_str())) }
+    /// Whether the site has read this order's case.
+    pub fn opened(&self, chain: u64, at: &str) -> bool { self.snap().is_some_and(|s| s.orders.iter().any(|o| o.chain == chain && o.instance == at)) }
     pub fn chains(&self) -> Vec<akhuzan_market::config::Chain> { self.cfg.iter().flat_map(|c| c.chains.iter().cloned()).collect() }
 }
 
@@ -83,6 +91,9 @@ pub async fn run(app: Arc<App>) {
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
 }
+struct Changed { chain: u64, seller: String, title: String, at: String, /** The seller has heard of it already. */ known: bool, state: &'static str, until: Option<i64> }
+/// Until when the buyer of a delivered order may confirm or ask for a refund.
+fn confirm_by(o: &derive::Order) -> Option<i64> { o.events.iter().rev().find(|e| e.k == "delivered").map(|e| e.time + o.confirm_window as i64) }
 async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) -> Result<Option<String>> {
     let mut inp = store.read(|c| derive::load(c)).await?;
     let pics: Vec<(String, u32, u32)> = app.db.run(|c| { let mut s = c.prepare("SELECT sha,w,h FROM shop_images")?; let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect(); r })?;
@@ -97,17 +108,22 @@ async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) 
     let out = Arc::new(derive::derive(cfg, &inp));
     let before: BTreeMap<String, String> = app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| (o.instance.clone(), o.status.to_string())).collect();
     let was = !before.is_empty() || app.shop.snap().is_some();
-    let changed: Vec<(String, String, String, bool)> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| (o.seller.clone(), o.title.clone(), o.instance.clone(), before.contains_key(&o.instance))).collect();
+    let changed: Vec<Changed> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| Changed { chain: o.chain, seller: o.seller.clone(), title: o.title.clone(), at: o.instance.clone(), known: before.contains_key(&o.instance) || receipts::told(app, &o.instance), state: o.outcome.unwrap_or(o.status), until: (o.status == "delivered").then(|| confirm_by(o)).flatten() }).collect();
     let shelves = |a: &App| -> BTreeMap<String, String> { let roots: Vec<String> = a.db.run(|c| { let mut s = c.prepare("SELECT root FROM shops")?; let r = s.query_map([], |r| r.get(0))?.collect(); r }).unwrap_or_default(); roots.into_iter().filter_map(|r| { let s = shop(a, &r)?; let v = (items(a, &r), offered(a, &r), s.panel); Some((r, crypto::hex_encode(&crypto::sha256(json!(v).to_string().as_bytes())))) }).collect() };
     let had = shelves(app);
     if let Ok(mut m) = app.shop.snap.write() { *m = Some(out) }
     for (r, h) in shelves(app) { if had.get(&r) != Some(&h) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r})) } }
     if !changed.is_empty() { app.bus.say("shop:all", "shop", json!({})) }
-    if was { for (seller, title, at, old) in changed { let told = app.db.run(|c| c.query_row("SELECT 1 FROM receipts WHERE order_address=?", [&at], |_| Ok(())).optional()).ok().flatten().is_some(); for (r, a) in owners(app, &seller) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r, "order": at})); if !old && !told { for h in &a.here { notice(app, h, "order", json!({"title": title, "order": at})) } } } } }
+    if was { for x in &changed {
+        for (r, a) in owners(app, &x.seller) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r, "order": x.at})); if !x.known { for h in &a.here { notice(app, h, "order", json!({"title": x.title, "order": x.at})) } } }
+        // The buyer may have closed every page of Eravon: the account the order was handed in with hears of it here.
+        let to: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT account FROM purchases WHERE order_address=?")?; let r = s.query_map([&x.at], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        for h in to { notice(app, &h, "bought", json!({"title": x.title, "order": x.at, "chain": x.chain, "state": x.state, "until": x.until})) }
+    } }
     Ok(Some(mark))
 }
 /// Authors whose identity names this seller key.
-fn owners(app: &App, seller: &str) -> Vec<(String, Author)> {
+pub fn owners(app: &App, seller: &str) -> Vec<(String, Author)> {
     let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT root FROM roots WHERE author_json LIKE ?")?; let r = s.query_map([format!("%{seller}%")], |r| r.get(0))?.collect(); r }).unwrap_or_default();
     v.into_iter().filter_map(|r| identity::kept(app, &r).map(|k| (r, k.0))).filter(|(_, a)| a.shops.iter().any(|s| s == seller)).collect()
 }
@@ -116,9 +132,9 @@ fn owners(app: &App, seller: &str) -> Vec<(String, Author)> {
 /// standard may take from it.
 async fn fund(app: &App, chain: u64, at: &str) -> Option<u128> {
     if let Some((t, v)) = app.shop.funds.lock().ok()?.get(&(chain, at.to_string())) { if now() - t < 8 { return Some(*v) } }
-    let c = app.chain(chain)?;
+    let (rpc, usdc) = app.shop.net(chain)?;
     let w = |a: &str| format!("{:0>64}", a.trim_start_matches("0x"));
-    let call = |d: String| async move { c.rpc.eth_call_once(&c.cfg.usdc, &d).await.ok().and_then(|h| u128::from_str_radix(h.trim_start_matches("0x").trim_start_matches('0').get(..).filter(|s| !s.is_empty()).unwrap_or("0"), 16).ok().or(Some(u128::MAX))) };
+    let call = |d: String| async move { rpc.eth_call_once(usdc, &d).await.ok().and_then(|h| u128::from_str_radix(h.trim_start_matches("0x").trim_start_matches('0').get(..).filter(|s| !s.is_empty()).unwrap_or("0"), 16).ok().or(Some(u128::MAX))) };
     let v = call(format!("0x70a08231{}", w(at))).await?.min(call(format!("0xdd62ed3e{}{}", w(at), w(consts::LOGIC))).await?);
     app.shop.funds.lock().ok()?.insert((chain, at.to_string()), (now(), v));
     Some(v)
@@ -161,7 +177,7 @@ pub async fn show(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> 
     if !own && !is_open(&app, &root) { return Err(err::missing("shop")) }
     let sellers = identity::kept(&app, &root).map(|a| a.0.shops).unwrap_or_default();
     let v: Vec<Value> = items(&app, &root).iter().map(|i| json!({"id": i["id"], "title": i["title"], "price": i["price"], "priceTo": i["priceTo"], "kind": sort(i), "image": i["images"][0]["sha256"], "stages": i["phases"].as_array().map(Vec::len), "soldOut": i["soldOut"], "until": if own { i["phases"][0]["listings"][0]["expiry"].clone() } else { Value::Null }})).collect();
-    let waiting = if own { pending(&app, &sellers).await } else { vec![] };
+    let waiting = if own { receipts::waiting(&app, &sellers, &opened_all(&app)) } else { vec![] };
     Ok(Json(json!({"root": root, "open": s.open, "about": s.about, "panel": arbiters::told(&app, &s.panel), "items": v, "sellers": sellers, "mine": own, "waiting": waiting, "off": if own { refused(&app, &sellers) } else { vec![] }, "past": if own { past(&app, &sellers, &v) } else { vec![] }, "ready": app.shop.snap().is_some_and(|x| x.ready)})))
 }
 pub async fn item(State(app): S, Path((root, id)): Path<(String, String)>) -> Api<Json<Value>> {
@@ -262,7 +278,7 @@ pub async fn offer(State(app): S, Path((root, number)): Path<(String, String)>) 
         phases.push(json!({"stage": n, "title": r.l.title, "price": akhuzan_market::num::price(&r.l.amount, consts::DECIMALS), "deliveryWindow": r.l.delivery_window, "delivery": r.l.delivery, "listings": links}));
     }
     // Paid and not opened yet: the buyer's receipt says so.
-    let paid: Option<(i64, String)> = if order.is_some() { None } else { good.iter().filter_map(|t| app.db.run(|c| c.query_row("SELECT chain,order_address FROM receipts WHERE terms=? ORDER BY at DESC LIMIT 1", [t], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten()).next() };
+    let paid: Option<(i64, String)> = if order.is_some() { None } else { good.iter().filter_map(|t| receipts::paid_for(&app, t)).next() };
     let paid = paid.filter(|(_, at)| !snap.unopened.iter().any(|(o, _)| &o.instance == at));
     let open = phases.len() as u64 == stages && phases[0]["listings"].as_array().is_some_and(|x| !x.is_empty());
     Ok(Json(json!({"state": if order.is_some() { "taken" } else if paid.is_some() { "paid" } else if open { "open" } else if first.l.expiry as i64 <= now() || l.iter().all(|r| !r.on_sale) { "gone" } else { "waiting" },
@@ -330,55 +346,9 @@ pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
 
 // ---------- orders
 
-/// A paid order leaves no log until the seller opens it, so the seller's Eravon cannot see it by
-/// itself: the buyer hands the receipt over here, and it waits, sealed, for the seller.
-#[derive(Deserialize)]
-pub struct Receipt { receipt: String }
-pub async fn receipt(State(app): S, Maybe(me): Maybe, axum::Extension(crate::web::Visitor(ip)): axum::Extension<crate::web::Visitor>, Json(q): Json<Receipt>) -> Api<Json<Value>> {
-    limit(&app, &ip, "receipt", 12)?;
-    let t = q.receipt.trim();
-    let all = receipts::read(t).ok_or_else(|| err::coded(422, "E_RECEIPT"))?;
-    let store = app.shop.store.clone().ok_or_else(|| err::missing("shops"))?;
-    let mut out = vec![];
-    for r in &all {
-        let k = r.terms_hash.clone();
-        let docs: Vec<(i64, String, Vec<u8>)> = store.read(move |c| -> Result<Vec<(i64, String, Vec<u8>)>> { let mut s = c.prepare("SELECT chain,poster,document FROM postings WHERE key=?")?; let r = s.query_map([k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?; Ok(r) }).await?;
-        for (chain, seller, doc) in docs {
-            let own = owners(&app, &seller);
-            let Some(terms) = serde_json::from_slice::<Value>(&doc).ok().and_then(|d| d["terms"]["inline_md"].as_str().and_then(|m| listing::terms_block(m).ok())) else { continue };
-            let Some(at) = receipts::address(&terms, r).filter(|_| !own.is_empty()) else { continue };
-            let c = app.chain(chain as u64).ok_or_else(|| err::form("chain"))?;
-            let there = app.shop.snap().iter().any(|s| s.orders.iter().any(|o| o.instance == at));
-            let price: u128 = terms.get("amount").and_then(Value::as_str).and_then(|a| a.parse().ok()).ok_or_else(|| err::coded(422, "E_RECEIPT"))?;
-            let held = if there { price } else { balance(&c.rpc, &c.cfg.usdc, &at).await.map_err(|e| err::unread(e.to_string()))? };
-            if held == 0 { return Err(err::coded(422, "E_NOT_PAID")) }
-            // The seller's program opens nothing that is not paid in full.
-            if held < price { return Err(ApiError::new(422, "E_PART_PAID", (price - held).to_string())) }
-            let said = r.text.strip_prefix("eravon-receipt:").and_then(|b| { use base64::Engine; base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b).ok() }).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
-            let (prev, buyer) = (said["prev"].as_str().map(str::to_lowercase), said["buyerKey"].as_str().map(str::to_lowercase));
-            let s = app.shop.seal.seal(&seller, t.as_bytes())?;
-            let new = app.db.run(|c| c.execute("INSERT OR IGNORE INTO receipts(chain,order_address,terms,seller,box,nonce,account,prev,buyer,amount,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", params![chain, at, r.terms_hash, seller, s.body, s.nonce, me, prev, buyer, price.to_string(), now()]))? > 0;
-            let title = title_of(&app, &r.terms_hash);
-            for (root, a) in own { app.bus.say(format!("shop:{root}"), "shop", json!({"root": root, "order": at})); for h in a.here.iter().filter(|_| new) { notice(&app, h, "order", json!({"title": title, "order": at})) } }
-            out.push(json!({"chain": chain, "order": at}));
-        }
-    }
-    if out.is_empty() { return Err(err::coded(422, "E_NO_LISTING")) }
-    Ok(Json(json!({"orders": out})))
-}
-fn title_of(app: &App, terms: &str) -> String { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.title.clone()).unwrap_or_default() }
-/// Receipts whose orders are not on chain yet, for the seller to open in Eravon.
-async fn pending(app: &App, sellers: &[String]) -> Vec<Value> {
-    let have: BTreeSet<String> = app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| o.instance.clone()).collect();
-    let mut out = vec![];
-    for s in sellers {
-        let v: Vec<(i64, String, String, Vec<u8>, Vec<u8>, i64, String)> = app.db.run(|c| { let mut q = c.prepare("SELECT chain,order_address,terms,box,nonce,at,amount FROM receipts WHERE seller=? ORDER BY at DESC LIMIT 200")?; let r = q.query_map([s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect(); r }).unwrap_or_default();
-        for (chain, at, terms, b, n, t, price) in v { if have.contains(&at) || now() - t > 14 * 86400 { continue }
-            // Paid in full and still there: a buyer may have taken the money back.
-            if let Some(c) = app.chain(chain as u64) { if balance(&c.rpc, &c.cfg.usdc, &at).await.is_ok_and(|h| h < price.parse().unwrap_or(1)) { continue } } if let Ok(x) = app.shop.seal.open(s, &n, &b) { out.push(json!({"chain": chain, "order": at, "title": title_of(app, &terms), "at": t, "receipt": String::from_utf8_lossy(&x)})) } }
-    }
-    out
-}
+/// The orders whose cases the site has read.
+fn opened_all(app: &App) -> BTreeSet<String> { app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| o.instance.clone()).collect() }
+pub fn title_of(app: &App, terms: &str) -> String { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.title.clone()).unwrap_or_default() }
 async fn order_json(app: &App, o: &derive::Order) -> Value {
     let mut v = o.to_json(None, None, false);
     let own = owners(app, &o.seller);
@@ -395,11 +365,7 @@ async fn order_json(app: &App, o: &derive::Order) -> Value {
         let mut paid: Option<String> = all.iter().flat_map(|s| s.orders.iter()).filter(|x| x.buyer == o.buyer && x.item == o.item && x.stage == o.stage + 1 && x.chain == o.chain && x.outcome != Some("refunded") && x.events.first().map(|e| e.time) >= o.events.first().map(|e| e.time)).map(|x| x.instance.clone()).next();
         // A receipt says itself what it follows, so all of it has to fit, and the money be there.
         if paid.is_none() {
-            let l: Vec<(String, String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT order_address,terms,amount FROM receipts WHERE prev=? AND chain=? AND seller=? AND buyer=? LIMIT 5")?; let r = s.query_map(params![o.instance, o.chain as i64, o.seller, o.buyer], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect(); r }).unwrap_or_default();
-            for (at, terms, price) in l {
-                if !all.iter().flat_map(|s| s.records.iter()).filter(next).any(|r| r.l.terms_hash == terms) { continue }
-                if let Some(c) = app.chain(o.chain) { if balance(&c.rpc, &c.cfg.usdc, &at).await.is_ok_and(|h| h >= price.parse().unwrap_or(u128::MAX)) { paid = Some(at); break } }
-            }
+            paid = receipts::after(app, o.chain, &o.instance, &o.seller, &o.buyer).into_iter().find(|(_, terms)| all.iter().flat_map(|s| s.records.iter()).filter(next).any(|r| &r.l.terms_hash == terms)).map(|x| x.0);
         }
         if let Some(p) = paid { v["nextStage"] = Value::Null; v["nextOrder"] = json!(p) }
         else if let Some(r) = all.iter().flat_map(|s| s.records.iter()).filter(next).find(|r| r.l.pay_link() == link) { v["nextStage"]["price"] = json!(akhuzan_market::num::price(&r.l.amount, consts::DECIMALS)); v["nextStage"]["title"] = json!(r.l.title.rsplit(" · ").next()); }
@@ -411,13 +377,13 @@ async fn order_json(app: &App, o: &derive::Order) -> Value {
 pub struct Which { order: Option<String>, #[serde(default)] mine: bool }
 pub async fn orders(State(app): S, Maybe(me): Maybe, Query(q): Query<Which>) -> Api<Json<Value>> {
     let sellers = if q.mine { let m = me.as_deref().ok_or_else(err::auth)?; identity::root_of(&app, m).and_then(|r| identity::kept(&app, &r)).map(|k| k.0.shops).unwrap_or_default() } else { vec![] };
-    let bought: Vec<Value> = match me.as_deref().filter(|_| q.mine) { None => vec![], Some(m) => app.db.run(|c| { let mut s = c.prepare("SELECT chain,order_address FROM receipts WHERE account=? ORDER BY at DESC LIMIT 200")?; let r = s.query_map([m], |r| Ok(json!({"chain": r.get::<_, i64>(0)?, "order": r.get::<_, String>(1)?})))?.collect(); r })? };
+    let bought: Vec<Value> = match me.as_deref().filter(|_| q.mine) { None => vec![], Some(m) => app.db.run(|c| { let mut s = c.prepare("SELECT chain,order_address FROM purchases WHERE account=? ORDER BY at DESC LIMIT 200")?; let r = s.query_map([m], |r| Ok(json!({"chain": r.get::<_, i64>(0)?, "order": r.get::<_, String>(1)?})))?.collect(); r })? };
     let want: BTreeSet<String> = q.order.unwrap_or_default().split(',').take(200).map(str::to_lowercase).collect();
     let mut seen = BTreeSet::new();
     let mut v: Vec<(i64, Value)> = vec![];
     if let Some(s) = app.shop.snap() { for o in &s.orders { if (sellers.contains(&o.seller) || want.contains(&o.instance)) && seen.insert(o.instance.clone()) { v.push((o.events.first().map(|e| e.time).unwrap_or(0), order_json(&app, o).await)) } } }
     v.sort_by_key(|x| std::cmp::Reverse(x.0));
-    Ok(Json(json!({"orders": v.into_iter().map(|x| x.1).collect::<Vec<_>>(), "waiting": pending(&app, &sellers).await, "bought": bought})))
+    Ok(Json(json!({"orders": v.into_iter().map(|x| x.1).collect::<Vec<_>>(), "waiting": receipts::waiting(&app, &sellers, &opened_all(&app)), "bought": bought})))
 }
 /// One order, opened or not: before it is opened, what its address holds says whether it is paid.
 pub async fn order(State(app): S, Path((chain, at)): Path<(u64, String)>) -> Api<Json<Value>> {
@@ -425,11 +391,12 @@ pub async fn order(State(app): S, Path((chain, at)): Path<(u64, String)>) -> Api
     if let Some(s) = app.shop.snap() { if let Some(o) = s.orders.iter().find(|o| o.instance == at && o.chain == chain) { return Ok(Json(json!({"order": order_json(&app, o).await}))) } }
     // Paid back before a case opened: nothing is left to wait for.
     if let Some(s) = app.shop.snap() { if let Some((o, _)) = s.unopened.iter().find(|(o, _)| o.instance == at && o.chain == chain) { return Ok(Json(json!({"order": order_json(&app, o).await}))) } }
-    let r: Option<(String, String, String)> = app.db.run(|c| c.query_row("SELECT terms,seller,amount FROM receipts WHERE chain=? AND order_address=?", params![chain as i64, at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())?;
-    let (terms, seller, price) = r.ok_or_else(|| err::missing("order"))?;
-    let c = app.chain(chain).ok_or_else(|| err::form("chain"))?;
-    let held = balance(&c.rpc, &c.cfg.usdc, &at).await.map_err(|e| err::unread(e.to_string()))?;
-    let own = owners(&app, &seller);
-    Ok(Json(json!({"before": {"paid": held >= price.parse().unwrap_or(1), "returned": held == 0, "held": held.to_string(), "amount": price, "chain": chain, "order": at, "title": title_of(&app, &terms), "root": own.first().map(|x| x.0.clone()), "shop": own.first().and_then(|x| x.1.name.clone())}})))
+    let k = receipts::kept(&app, chain, &at)?.ok_or_else(|| err::missing("order"))?;
+    let unread = |e: anyhow::Error| err::unread(e.to_string());
+    let (rpc, usdc) = app.shop.net(chain).ok_or_else(|| err::form("chain"))?;
+    let (stands, have) = (receipts::held(&app, chain, &at, &k.amount).await.map_err(unread)?, balance(rpc, usdc, &at).await.map_err(unread)?);
+    let own = owners(&app, &k.seller);
+    let paid = matches!(stands, receipts::Held::Paid | receipts::Held::Opened);
+    Ok(Json(json!({"before": {"paid": paid, "returned": stands == receipts::Held::Back, "late": k.open_by <= now() && have > 0, "openBy": k.open_by, "held": have.to_string(), "amount": k.amount, "price": akhuzan_market::num::price(&k.amount, consts::DECIMALS), "chain": chain, "order": at, "title": title_of(&app, &k.terms), "image": app.shop.snap().and_then(|s| s.postings.iter().find(|p| p.terms_hash == k.terms).and_then(|p| p.image.clone())), "root": own.first().map(|x| x.0.clone()), "shop": own.first().and_then(|x| x.1.name.clone())}})))
 }
 async fn balance(r: &Rpc, token: &str, a: &str) -> Result<u128> { let h = r.eth_call_once(token, &format!("0x70a08231{:0>64}", a.trim_start_matches("0x"))).await?; Ok(u128::from_str_radix(h.trim_start_matches("0x").trim_start_matches('0'), 16).unwrap_or(0)) }
