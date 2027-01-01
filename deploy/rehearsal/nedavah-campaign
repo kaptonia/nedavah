@@ -1,0 +1,76 @@
+#!/bin/sh
+# A rehearsal site's one command. Run as root on the server. The second site has the same command
+# under its own name, nedavah-campaign2.
+#
+#   nedavah-campaign state                       everything it holds, as JSON
+#   nedavah-campaign reset                       empty it: accounts, works, messages, made-up platform
+#                                                accounts; the shops' chains are read from their present
+#                                                block on. Zikaron identities stay, they are on the chain
+#   nedavah-campaign account <platform> [handle] [name]
+#                                                a made-up platform account appears: youtube, x, github,
+#                                                bilibili, pixiv or web. Answers with its address
+#   nedavah-campaign bio <platform> <handle> <text>
+#                                                what its page says; for web, /.well-known/zikaron.txt
+#   nedavah-campaign post <platform> <handle> <text>
+#                                                it publishes a work. Answers with the work's address
+#   nedavah-campaign guild <address> [name]      the guild shops take; then restarts
+#   nedavah-campaign admin <address>             the account the reports page opens to; then restarts
+#   nedavah-campaign log [lines]                 the service's own log
+#   nedavah-campaign restart                     restart the service and wait until it answers
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+NAME=${0##*/}; case "$NAME" in nedavah-campaign | nedavah-campaign2) ;; *) echo "run it as nedavah-campaign or nedavah-campaign2" >&2; exit 1 ;; esac
+CONF=/etc/$NAME/config.toml
+SITE=http://$(sed -n 's/^listen = "\(.*\)"$/\1/p' "$CONF")
+TOKEN=$(sed -n 's/^token = "\(.*\)"$/\1/p' "$CONF")
+
+api() { # method path [body]; the token is read from a file, so that no process list shows it
+  printf 'header = "authorization: Bearer %s"\n' "$TOKEN" | curl -sS --fail-with-body -K - -X "$1" -H 'content-type: application/json' ${3:+--data "$3"} "$SITE$2"; echo
+}
+say() { # verb platform handle [name] [text]
+  api POST "/api/rehearsal/platform/$1" "$(P=$2 H=${3:-} N=${4:-} T=${5:-} python3 -c 'import json,os;e=os.environ;print(json.dumps({"platform":e["P"],"handle":e["H"],"name":e["N"],"text":e["T"]}))')"
+}
+ready() {
+  for _ in $(seq 1 40); do if curl -fsS "$SITE/api/config" >/dev/null 2>&1; then echo ready; return 0; fi; sleep 0.5; done
+  echo "not answering: $NAME log" >&2; return 1
+}
+address() { echo "$1" | grep -qiE '^0x[0-9a-f]{40}$' || { echo "0x and 40 hexadecimal digits" >&2; exit 1; }; echo "$1" | tr 'A-F' 'a-f'; }
+
+case "${1:-}" in
+  state) api GET /api/rehearsal/state ;;
+  account) say open "${2:?platform}" "${3:-}" "${4:-}" ;;
+  bio) say bio "${2:?platform}" "${3:?handle}" "" "${4:?text}" ;;
+  post) say post "${2:?platform}" "${3:?handle}" "" "${4:?text}" ;;
+  guild)
+    A=$(address "${2:-}"); A=$A N=${3:-} python3 - "$CONF" <<'P'
+import os, re, sys
+p = sys.argv[1]; s = open(p).read(); a, b = s.split('[guild]', 1)
+b = re.sub(r'(?m)^address = ".*"$', 'address = "%s"' % os.environ['A'], b, count=1)
+n = os.environ['N'].replace('"', '').replace('\\', '').strip()
+if n: b = re.sub(r'(?m)^(name|name_en) = ".*"$', lambda m: '%s = "%s"' % (m.group(1), n), b, count=2)
+open(p, 'w').write(a + '[guild]' + b)
+P
+    systemctl restart $NAME; ready ;;
+  admin) A=$(address "${2:-}"); sed -i "s/^admins = .*/admins = [\"$A\"]/" "$CONF"; systemctl restart $NAME; ready ;;
+  reset)
+    # Where each chain stands comes first: if that cannot be read, nothing is touched.
+    python3 - "$CONF" <<'P'
+import json, re, sys, urllib.request
+p = sys.argv[1]; parts = re.split(r'(?m)^(?=\[)', open(p).read())
+for i, c in enumerate(parts):
+    if not c.startswith('[[shops]]'): continue
+    url = re.search(r'logs = \["([^"]+)"', c).group(1)
+    q = urllib.request.Request(url, b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}', {'content-type': 'application/json'})
+    n = int(json.load(urllib.request.urlopen(q, timeout=15))['result'], 16)
+    c = re.sub(r'(?m)^from = \d+\n', '', c); parts[i] = c.rstrip('\n') + '\nfrom = %d\n\n' % n
+    print(re.search(r'(?m)^id = (\d+)', c).group(1), 'from block', n)
+open(p, 'w').write(''.join(parts))
+P
+    systemctl stop $NAME
+    # Only this site's own folder, by its full name.
+    find "/var/lib/$NAME" -mindepth 1 -delete
+    systemctl start $NAME; ready ;;
+  restart) systemctl restart $NAME; ready ;;
+  log) journalctl -u $NAME -n "${2:-60}" --no-pager -o cat ;;
+  *) sed -n '5,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

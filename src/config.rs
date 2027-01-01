@@ -38,9 +38,18 @@ pub struct Config {
     pub companies: bool,
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// A site for rehearsals on test networks, and on nothing else.
+    pub rehearsal: Option<Rehearsal>,
     /// Zikaron's web client, on a host of its own.
     pub zikaron: Option<Client>,
 }
+
+/// What a rehearsal site has beside the ordinary one: made-up platform accounts, windows counted in
+/// minutes, and an export of its state for whoever holds the token.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rehearsal { pub token: String }
+impl std::fmt::Debug for Rehearsal { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Rehearsal") } }
 
 /// Zikaron's web client: files and nothing else. It keeps an identity's keys in the reader's
 /// browser, so it stands on a host apart, out of reach of the site's own pages. Until its files are
@@ -124,8 +133,15 @@ impl Config {
         if c.secret_bytes().is_none() { bail!("secret: 64 hex digits"); }
         if !c.sample && (c.stand_in.is_some() || c.control.is_some() || c.ahead != 0) { bail!("stand_in, control and ahead are for a sample only"); }
         if c.chains.is_empty() { bail!("chains: at least one"); }
-        if !c.sample && c.chains.iter().any(|x| x.id != 1) { bail!("chains: Ethereum mainnet (1) only"); }
-        if !c.sample && c.shops.iter().any(|x| ![1, 10, 8453].contains(&x.id)) { bail!("shops: Ethereum (1), OP Mainnet (10) and Base (8453) only"); }
+        if let Some(r) = &c.rehearsal {
+            if c.sample { bail!("rehearsal: not beside sample"); }
+            if r.token.len() < 32 { bail!("rehearsal.token: 32 characters or more"); }
+            if c.chains.iter().any(|x| x.id != 11_155_111) { bail!("a rehearsal reads test networks only: chains is Sepolia (11155111)"); }
+            if let Some(x) = c.shops.iter().find(|x| !akhuzan_market::consts::TEST_CHAIN_IDS.contains(&x.id)) { bail!("a rehearsal reads test networks only: {} is none", x.id); }
+        } else if !c.sample {
+            if c.chains.iter().any(|x| x.id != 1) { bail!("chains: Ethereum mainnet (1) only"); }
+            if c.shops.iter().any(|x| ![1, 10, 8453].contains(&x.id)) { bail!("shops: Ethereum (1), OP Mainnet (10) and Base (8453) only"); }
+        }
         for s in &mut c.shops { s.usdc = s.usdc.to_lowercase(); if s.logs.is_empty() { s.logs = s.rpc.clone() } }
         c.shops.sort_by_key(|x| x.id);
         for ch in &mut c.chains {
@@ -152,4 +168,24 @@ impl Config {
     }
     pub fn host(&self) -> &str { self.origin.split("://").nth(1).unwrap_or(&self.origin) }
     pub fn chain(&self, id: u64) -> Option<&Chain> { self.chains.iter().find(|c| c.id == id) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn load(more: &str, chain: u64, shop: u64) -> Result<Config> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let at = std::env::temp_dir().join(format!("nedavah-config-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let a = format!("0x{}", "1".repeat(40));
+        std::fs::write(&at, format!("listen = \"127.0.0.1:1\"\norigin = \"https://a.example\"\ndata = \"/d\"\nweb = \"/w\"\nsecret = \"{}\"\n[guild]\naddress = \"{a}\"\nname = \"g\"\nname_en = \"g\"\nsite = \"s\"\npremium_bps = 1\nfee_bps = 1\n[[chains]]\nid = {chain}\nname = \"n\"\nname_en = \"n\"\nrpc = []\nbrowser_rpc = []\nusdc = \"{a}\"\nconfirmations = 1\nregistry = \"{a}\"\nregistry_from = 1\nrevocation = \"{a}\"\nbook = \"{a}\"\nbook_from = 1\n[[shops]]\nid = {shop}\nname = \"n\"\nname_en = \"n\"\nrpc = []\nbrowser_rpc = []\nusdc = \"{a}\"\nconfirmations = 1\n{more}", "ab".repeat(32)))?;
+        let c = Config::load(at.to_str().unwrap()); let _ = std::fs::remove_file(&at); c
+    }
+    #[test]
+    fn a_rehearsal_reads_test_networks_only_and_the_site_none() {
+        let r = format!("[rehearsal]\ntoken = \"{}\"\n", "t".repeat(32));
+        assert!(load(&r, 11_155_111, 84_532).unwrap().rehearsal.is_some());
+        for (c, s) in [(1, 84_532), (11_155_111, 1), (11_155_111, 8453), (84_532, 84_532)] { assert!(load(&r, c, s).is_err(), "{c} {s}"); }
+        assert!(load("", 1, 8453).unwrap().rehearsal.is_none());
+        assert!(load("", 11_155_111, 84_532).is_err() && load("[rehearsal]\ntoken = \"short\"\n", 11_155_111, 84_532).is_err());
+    }
 }

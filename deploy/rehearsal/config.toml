@@ -1,0 +1,77 @@
+# The rehearsal site: the ordinary site on test networks, apart from the live one in everything it
+# keeps. deploy/rehearsal/install.sh puts it in place; `nedavah-campaign` rewrites the guild, the
+# admins and the block each shop chain is read from.
+listen = "127.0.0.1:8791"
+origin = "https://campaign.nedavah.xyz"
+data = "/var/lib/nedavah-campaign"
+web = "/usr/local/share/nedavah-campaign/web"
+secret = "SECRET"
+client_ip_header = "cf-connecting-ip"
+admins = []
+
+[rehearsal]
+token = "TOKEN"
+
+[guild]
+address = "0x86d87a330940576b3d33e09add32542412b45931"
+name = "演练行会"
+name_en = "Rehearsal Guild"
+site = "https://akhuzan.xyz"
+premium_bps = 250
+fee_bps = 500
+
+[[chains]]
+id = 11155111
+name = "Sepolia"
+name_en = "Sepolia"
+rpc = ["https://ethereum-sepolia-rpc.publicnode.com", "https://rpc.sepolia.ethpandaops.io", "https://sepolia.gateway.tenderly.co"]
+logs = ["http://127.0.0.1:8545/sepolia"]
+browser_rpc = ["https://ethereum-sepolia-rpc.publicnode.com"]
+explorer = "https://sepolia.etherscan.io"
+usdc = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+confirmations = 2
+poll_ms = 6000
+registry = "0xC29410B882c4C3b77e33659d2f06ac563e7B08a3"
+registry_from = 11715660
+revocation = "0x506E536d4b463f48BB053Fe7C3DF265BC21B02Fe"
+book = "0x3db7c505dd25361f1a66f6c5bd96b48df27f668c"
+book_from = 11998635
+monthly = "0x73433048D3Fb4D65330Bf5901d6aD91d1eac57C3"
+
+[[shops]]
+id = 11155111
+name = "Sepolia"
+name_en = "Sepolia"
+rpc = ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"]
+logs = ["http://127.0.0.1:8545/sepolia"]
+browser_rpc = ["https://ethereum-sepolia-rpc.publicnode.com"]
+explorer = "https://sepolia.etherscan.io"
+usdc = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+confirmations = 2
+
+[[shops]]
+id = 11155420
+name = "OP Sepolia"
+name_en = "OP Sepolia"
+rpc = ["https://sepolia.optimism.io", "https://optimism-sepolia-rpc.publicnode.com"]
+logs = ["http://127.0.0.1:8545/op-sepolia"]
+browser_rpc = ["https://optimism-sepolia-rpc.publicnode.com"]
+explorer = "https://sepolia-optimism.etherscan.io"
+usdc = "0x5fd84259d66Cd46123540766Be93DFE6D43130D7"
+confirmations = 3
+
+[[shops]]
+id = 84532
+name = "Base Sepolia"
+name_en = "Base Sepolia"
+rpc = ["https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com"]
+logs = ["http://127.0.0.1:8545/base-sepolia"]
+browser_rpc = ["https://base-sepolia-rpc.publicnode.com"]
+explorer = "https://sepolia.basescan.org"
+usdc = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+confirmations = 3
+
+[zikaron]
+origin = "https://zikaron-campaign.nedavah.xyz"
+files = "/usr/local/share/nedavah-campaign/zikaron"
+reads = ["https://ethereum-sepolia-rpc.publicnode.com", "https://rpc.sepolia.ethpandaops.io", "https://sepolia.gateway.tenderly.co", "https://logs.galeed.xyz"]

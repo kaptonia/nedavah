@@ -98,6 +98,8 @@ export function menu(at, items) {
   setTimeout(() => { addEventListener('pointerdown', off, true); addEventListener('scroll', off, true); addEventListener('keydown', key, true); }); (m.querySelector('.on') || m.querySelector('button'))?.focus({ preventScroll: true });
 }
 export async function copy(t, b) { try { await navigator.clipboard.writeText(t); } catch { const a = el('textarea', { style: 'position:fixed;opacity:0' }); a.value = t; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); } if (b) { const o = [...b.childNodes]; put(b, icon('check', 17)); setTimeout(() => put(b, ...o), 1400); } else toast(S.copied); }
+/* 演练时不点拉起 Eravon 的键，把链接复制给演练用的那一份。href 是字或现取的函数 */
+export const linkKey = href => window.REHEARSAL && el('button', { type: 'button', class: 'btn sm', onclick: e => copy(typeof href === 'function' ? href() : href, e.currentTarget) }, icon('copy', 15), S.copyLink);
 export const copyKey = t => el('button', { type: 'button', class: 'iconbtn sm', 'aria-label': S.copy, title: S.copy, onclick: e => { e.preventDefault(); e.stopPropagation(); copy(t, e.currentTarget); } }, icon('copy', 16));
 /* ---------- 字与数。时间以站点的钟为准：有人的电脑走不准，样张还会快进 */
 export const clock = { skew: 0 }; export const nowS = () => Date.now() / 1000 + clock.skew;

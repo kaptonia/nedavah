@@ -32,6 +32,8 @@ pub struct Page {
 pub struct Fetcher {
     platform: reqwest::Client,
     stand_in: Option<(reqwest::Client, String)>,
+    /// A rehearsal's made-up accounts, asked before the real platform.
+    stage: Option<Arc<crate::rehearsal::Stage>>,
     own_host: String,
     /// When each host may be asked next, so nobody is hammered.
     next: Mutex<HashMap<String, Instant>>,
@@ -39,7 +41,7 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
-    pub fn new(stand_in: Option<String>, own_host: &str) -> Result<Fetcher> {
+    pub fn new(stand_in: Option<String>, stage: Option<Arc<crate::rehearsal::Stage>>, own_host: &str) -> Result<Fetcher> {
         let platform = reqwest::Client::builder()
             .user_agent(AGENT)
             .connect_timeout(Duration::from_secs(6))
@@ -53,12 +55,13 @@ impl Fetcher {
             Some(u) => Some((reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build()?, u.trim_end_matches('/').to_string())),
             None => None,
         };
-        Ok(Fetcher { platform, stand_in, own_host: own_host.split(':').next().unwrap_or("").to_string(), next: Mutex::default(), slots: tokio::sync::Semaphore::new(8) })
+        Ok(Fetcher { platform, stand_in, stage, own_host: own_host.split(':').next().unwrap_or("").to_string(), next: Mutex::default(), slots: tokio::sync::Semaphore::new(8) })
     }
 
     /// The sample's stand-in platforms: the same request, asked of a server of our own that
     /// answers in the platform's own shape. `None` when it knows nothing of the address.
     async fn from_stand_in(&self, url: &Url, cap: usize) -> Result<Option<Page>> {
+        if let Some((status, kind, mut body)) = self.stage.as_ref().and_then(|s| s.page(url)) { let cut = body.len() > cap; if cut { let mut n = cap; while !body.is_char_boundary(n) { n -= 1 } body.truncate(n) } return Ok(Some(Page { status, url: url.clone(), kind: kind.into(), body, cut })) }
         let Some((client, base)) = &self.stand_in else { return Ok(None) };
         let at = format!("{base}/{}{}{}", url.host_str().unwrap_or(""), url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default());
         let res = client.get(at).send().await?;

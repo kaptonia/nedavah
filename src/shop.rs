@@ -46,6 +46,8 @@ impl Kernel {
             let from = x.from.map(|f| format!("board_from = {f}\nlogic_from = {f}\n")).unwrap_or_default();
             t += &format!("[chains.c{}]\nid = {}\nname = {}\nname_zh = {}\nshort = {}\nshort_zh = {}\nexplorer = {}\nusdc = {}\nlogs = {}\nrpc = {}\n{from}confirmations = {}\n", x.id, x.id, q(&x.name_en), q(&x.name), q(&x.name_en), q(&x.name), q(if x.explorer.is_empty() { "https://example.org" } else { &x.explorer }), q(&x.usdc), json!(x.logs), json!(x.rpc), x.confirmations);
         }
+        // Lets a listing's windows be counted in minutes, and refuses a main network once more.
+        if let Some(r) = &c.rehearsal { t += &format!("[rehearsal]\ntoken = {}\n", q(&r.token)) }
         let mut m = Market::parse(&t).map_err(|e| anyhow!("the trading kernel's configuration: {e:#}"))?;
         m.guild.address = "*".into();
         let store = Store::open(&m.db_path(), 2)?;
@@ -120,6 +122,19 @@ async fn fund(app: &App, chain: u64, at: &str) -> Option<u128> {
     let v = call(format!("0x70a08231{}", w(at))).await?.min(call(format!("0xdd62ed3e{}{}", w(at), w(consts::LOGIC))).await?);
     app.shop.funds.lock().ok()?.insert((chain, at.to_string()), (now(), v));
     Some(v)
+}
+
+/// The orders and listings of this site's authors, as read from the chains, for a rehearsal's export.
+pub fn held(app: &App) -> (Vec<Value>, Vec<Value>) {
+    let Some(s) = app.shop.snap() else { return Default::default() };
+    let ours = |seller: &str| !owners(app, seller).is_empty();
+    (s.orders.iter().filter(|o| ours(&o.seller)).map(|o| o.to_json(None, None, false)).collect(), s.catalog["items"].as_array().into_iter().flatten().filter(|i| i["seller"].as_str().is_some_and(ours)).cloned().collect())
+}
+/// How far each of the shops' chains has been read.
+pub async fn read_to(app: &App) -> Vec<Value> {
+    let (Some(cfg), Some(store)) = (&app.shop.cfg, &app.shop.store) else { return vec![] };
+    let r: Vec<(i64, i64)> = store.read(|c| { let mut s = c.prepare("SELECT chain, indexed FROM chain_heads")?; let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?; Ok::<_, anyhow::Error>(r) }).await.unwrap_or_default();
+    cfg.chains.iter().map(|c| json!({"id": c.id, "name": c.name, "from": c.board_from, "readTo": r.iter().find(|x| x.0 == c.id as i64).map(|x| x.1)})).collect()
 }
 
 fn items(app: &App, root: &str) -> Vec<Value> {

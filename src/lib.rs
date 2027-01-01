@@ -23,6 +23,7 @@ pub mod notes;
 pub mod pictures;
 pub mod posts;
 pub mod projects;
+pub mod rehearsal;
 pub mod resolve;
 pub mod shop;
 pub mod terms;
@@ -54,6 +55,8 @@ pub struct App {
     pub grants_hits: Mutex<std::collections::HashSet<String>>,
     pub limits: web::Limits,
     pub shop: shop::Kernel,
+    /// A rehearsal's made-up platform accounts.
+    pub stage: Option<Arc<rehearsal::Stage>>,
 }
 
 impl App {
@@ -61,17 +64,19 @@ impl App {
         db::AHEAD.store(cfg.ahead, std::sync::atomic::Ordering::Relaxed);
         std::fs::create_dir_all(cfg.data.join("files"))?;
         let http = akhuzan_market::rpc::http_client(Duration::from_secs(12))?;
+        let stage = match &cfg.rehearsal { Some(_) => Some(Arc::new(rehearsal::Stage::open(cfg.data.join("platforms.json"))?)), None => None };
         let chains = cfg.chains.iter().map(|c| ChainCtx { cfg: c.clone(), rpc: akhuzan_market::rpc::Rpc::new(http.clone(), c.rpc.clone()), logs: akhuzan_market::rpc::Rpc::new(http.clone(), c.logs.clone()), times: Mutex::default() }).collect();
         let app = Arc::new(App {
             db: db::Db::open(&cfg.data.join("nedavah.db"))?,
             bus: live::Bus::default(),
-            resolver: resolve::Resolver { net: Arc::new(fetch::Fetcher::new(cfg.stand_in.clone(), cfg.host())?) },
+            resolver: resolve::Resolver { net: Arc::new(fetch::Fetcher::new(cfg.stand_in.clone(), stage.clone(), cfg.host())?) },
             chains,
             gates: Default::default(),
             grants_wake: Default::default(),
             grants_hits: Default::default(),
             limits: Default::default(),
             shop: shop::Kernel::new(&cfg)?,
+            stage,
             cfg,
         });
         pictures::move_out(&app)?;

@@ -1,0 +1,31 @@
+[Unit]
+Description=nedavah rehearsal site (test networks only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nedavah-campaign
+Group=nedavah-campaign
+ExecStart=/usr/local/share/nedavah-campaign/nedavah /etc/nedavah-campaign/config.toml
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+UMask=0077
+MemoryMax=1G
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/nedavah-campaign
+# The live site's data and secrets are not visible from here.
+InaccessiblePaths=-/var/lib/nedavah -/etc/nedavah -/var/backups/nedavah
+
+[Install]
+WantedBy=multi-user.target

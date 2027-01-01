@@ -67,6 +67,8 @@ sudo sh deploy/site/install.sh target/release/nedavah
 
 The first time, `deploy/site/install.sh` writes `/etc/nedavah/config.toml` from `config.example.toml` with a new secret: fill in `origin`, `admins` and the default guild there, then `systemctl enable --now nedavah`. `src/config.rs` names every field; `sample`, `stand_in`, `control` and `ahead` stay out of it. It listens on this machine only, so put a reverse proxy or a tunnel in front and name the header that carries the visitor's address. An encrypted backup is made every day in `/var/backups/nedavah`; keep a copy of the backup key and the configuration elsewhere. Running it again upgrades: a backup first, then the program and the pages.
 
+`deploy/rehearsal/` puts a site for rehearsals beside it: the same program on Sepolia, OP Sepolia and Base Sepolia, apart in everything it keeps. With a `[rehearsal]` table the program refuses to start beside any other chain.
+
 ## License
 
 [MIT](LICENSE). `vendor/` holds Zikaron's crates under their own copy of it; the licenses of the fonts and scripts in `web/vendor/` and `src/fonts/` are beside them or at their heads.

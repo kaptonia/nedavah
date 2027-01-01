@@ -110,7 +110,7 @@ fn headers(app: &App, mut res: Response, api: bool) -> Response {
     set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()".into());
     set("cross-origin-opener-policy", "same-origin".into());
     if app.cfg.origin.starts_with("https:") { set("strict-transport-security", "max-age=31536000; includeSubDomains".into()) }
-    if app.cfg.sample { set("x-robots-tag", "noindex, nofollow".into()) }
+    if app.cfg.sample || app.cfg.rehearsal.is_some() { set("x-robots-tag", "noindex, nofollow".into()) }
     if api && !h.contains_key("cache-control") { h.insert("cache-control", HeaderValue::from_static("no-store")); }
     res
 }
@@ -187,6 +187,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/shop/images", post(shop::image).layer(DefaultBodyLimit::max(9 << 20))).route("/shop/images/{sha}", get(shop::picture))
         .route("/shop/orders", get(shop::orders)).route("/shop/orders/{chain}/{address}", get(shop::order))
         .route("/shop/receipts", post(shop::receipt))
+        .route("/rehearsal/state", get(crate::rehearsal::state)).route("/rehearsal/platform/{verb}", post(crate::rehearsal::platform))
         .route("/ahead", post(ahead)).route("/sample/{*rest}", post(sample).layer(DefaultBodyLimit::max(24 << 20)))
         .fallback(|| async { err::missing("no such endpoint") });
     Router::new()
@@ -204,7 +205,7 @@ pub fn router(app: Arc<App>) -> Router {
 async fn config(State(app): S) -> Json<Value> { Json(config_json(&app)) }
 fn config_json(app: &App) -> Value {
     let c = &app.cfg;
-    json!({"origin": c.origin, "sample": c.sample, "companies": c.companies, "now": now(), "zikaron": c.zikaron.as_ref().filter(|z| z.there()).map(|z| &z.origin),
+    json!({"origin": c.origin, "sample": c.sample, "rehearsal": c.rehearsal.is_some(), "companies": c.companies, "now": now(), "zikaron": c.zikaron.as_ref().filter(|z| z.there()).map(|z| &z.origin),
         "chains": c.chains.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "rpc": x.browser_rpc, "explorer": x.explorer, "usdc": x.usdc, "confirmations": x.confirmations, "monthly": x.monthly})).collect::<Vec<_>>(),
         "shops": c.shops.iter().map(|x| json!({"id": x.id, "name": x.name, "nameEn": x.name_en, "explorer": x.explorer})).collect::<Vec<_>>(),
         "guild": {"address": c.guild.address, "name": c.guild.name, "nameEn": c.guild.name_en, "site": c.guild.site, "premiumBps": c.guild.premium_bps, "feeBps": c.guild.fee_bps}})

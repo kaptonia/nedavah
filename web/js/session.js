@@ -3,7 +3,7 @@ import { el, put, api, net, store, sheet, btn, act, errLine, clearErr, field, ic
 import * as seal from './seal.js';
 import { live } from './live.js';
 const K = window.AMKeys;
-export const conf = JSON.parse(document.getElementById('conf').textContent);
+export const conf = JSON.parse(document.getElementById('conf').textContent); window.REHEARSAL = !!conf.rehearsal;
 clock.skew = conf.now - Date.now() / 1000; if (Math.abs(clock.skew) < 5) clock.skew = 0;
 export const me = { v: null, key: null };
 const subs = new Set(); export const onMe = f => { subs.add(f); return () => subs.delete(f); }; const tell = () => subs.forEach(f => f());
