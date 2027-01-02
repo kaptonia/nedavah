@@ -108,7 +108,7 @@ async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) 
     let out = Arc::new(derive::derive(cfg, &inp));
     let before: BTreeMap<String, String> = app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| (o.instance.clone(), o.status.to_string())).collect();
     let was = !before.is_empty() || app.shop.snap().is_some();
-    let changed: Vec<Changed> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| Changed { chain: o.chain, seller: o.seller.clone(), title: o.title.clone(), at: o.instance.clone(), known: before.contains_key(&o.instance) || receipts::told(app, &o.instance), state: o.outcome.unwrap_or(o.status), until: (o.status == "delivered").then(|| confirm_by(o)).flatten() }).collect();
+    let changed: Vec<Changed> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| Changed { chain: o.chain, seller: o.seller.clone(), title: o.title.clone(), at: o.instance.clone(), known: before.contains_key(&o.instance) || receipts::told(app, &o.instance), state: state(o), until: (o.status == "delivered").then(|| confirm_by(o)).flatten() }).collect();
     let shelves = |a: &App| -> BTreeMap<String, String> { let roots: Vec<String> = a.db.run(|c| { let mut s = c.prepare("SELECT root FROM shops")?; let r = s.query_map([], |r| r.get(0))?.collect(); r }).unwrap_or_default(); roots.into_iter().filter_map(|r| { let s = shop(a, &r)?; let v = (items(a, &r), offered(a, &r), s.panel); Some((r, crypto::hex_encode(&crypto::sha256(json!(v).to_string().as_bytes())))) }).collect() };
     let had = shelves(app);
     if let Ok(mut m) = app.shop.snap.write() { *m = Some(out) }
@@ -349,8 +349,13 @@ pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
 /// The orders whose cases the site has read.
 fn opened_all(app: &App) -> BTreeSet<String> { app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| o.instance.clone()).collect() }
 pub fn title_of(app: &App, terms: &str) -> String { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.title.clone()).unwrap_or_default() }
+/// How an order stands or ended. The contract ends a case nobody took the way it ends one whose judge
+/// left; the log beside it tells the two apart. A case that lapses does so for want of a ruling, or
+/// because its judge left.
+fn state(o: &derive::Order) -> &'static str { match o.outcome { Some("resigned") if o.events.iter().rev().find(|e| ["resigned", "unseated"].contains(&e.k)).is_some_and(|e| e.k == "unseated") => "unseated", Some("lapsed") if o.lapse_cause == Some("resigned") => "left", x => x.unwrap_or(o.status) } }
 async fn order_json(app: &App, o: &derive::Order) -> Value {
     let mut v = o.to_json(None, None, false);
+    if o.outcome.is_some() { v["outcome"] = json!(state(o)) }
     let own = owners(app, &o.seller);
     // The kernel looks for the next stage among what is on the shelf; an offer never is.
     if o.quote && o.outcome == Some("released") && o.stage < o.stages {
@@ -400,3 +405,25 @@ pub async fn order(State(app): S, Path((chain, at)): Path<(u64, String)>) -> Api
     Ok(Json(json!({"before": {"paid": paid, "returned": stands == receipts::Held::Back, "late": k.open_by <= now() && have > 0, "openBy": k.open_by, "held": have.to_string(), "amount": k.amount, "price": akhuzan_market::num::price(&k.amount, consts::DECIMALS), "chain": chain, "order": at, "title": title_of(&app, &k.terms), "image": app.shop.snap().and_then(|s| s.postings.iter().find(|p| p.terms_hash == k.terms).and_then(|p| p.image.clone())), "root": own.first().map(|x| x.0.clone()), "shop": own.first().and_then(|x| x.1.name.clone())}})))
 }
 async fn balance(r: &Rpc, token: &str, a: &str) -> Result<u128> { let h = r.eth_call_once(token, &format!("0x70a08231{:0>64}", a.trim_start_matches("0x"))).await?; Ok(u128::from_str_radix(h.trim_start_matches("0x").trim_start_matches('0'), 16).unwrap_or(0)) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Forms as the standard numbers them: 1, a judge who had the case left it; 0 and 3, nobody had taken it.
+    #[test]
+    fn a_case_nobody_took_is_not_a_judge_who_left() {
+        for (k, want) in [("resigned", "resigned"), ("unseated", "unseated")] {
+            let mut o: derive::Order = blank();
+            o.outcome = Some("resigned"); o.status = "closed";
+            o.events = ["opened", k, "closed"].into_iter().map(|k| derive::Event { k, time: 0, tx: String::new() }).collect();
+            assert_eq!(state(&o), want);
+        }
+        let mut o = blank(); o.status = "closed"; o.outcome = Some("lapsed"); o.lapse_cause = Some("silent");
+        assert_eq!(state(&o), "lapsed");
+        o.lapse_cause = Some("resigned");
+        assert_eq!(state(&o), "left");
+        let mut o = blank(); o.status = "delivered";
+        assert_eq!(state(&o), "delivered");
+    }
+    fn blank() -> derive::Order { derive::Order { chain: 1, instance: String::new(), case_id: String::new(), item: String::new(), title: String::new(), image: None, stage: 1, stages: 1, seller: String::new(), buyer: String::new(), amount: "1".into(), terms_hash: String::new(), status: "opened", outcome: None, refund_bps: None, refund_cause: None, lapse_cause: None, disputed: false, closed_tx: None, closed_at: None, judge_paid: None, ruling: None, events: vec![], next_stage: None, delivery_window: 1, confirm_window: 1, sent: false, quote: false, source: Value::Null, proofs: vec![], assurance: "own", ship: Value::Null, hidden: false, goods_sha: String::new(), digest: None, sig: String::new() } }
+}
