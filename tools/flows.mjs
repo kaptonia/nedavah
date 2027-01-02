@@ -23,6 +23,12 @@ async function signup(t, name) {
 }
 const wallet = async (t, scope) => { await t.until('样张钱包', `!!document.querySelector('[data-rdns="sample.nedavah"]')`); await t.click('[data-rdns="sample.nedavah"]'); };
 const F = {
+  async 桌面应用与浏览器各存一份() {
+    /* iPhone 上：应用去网页端建身份，回来的是浏览器。浏览器那一页写明谁在等，按一下交过去，应用自己接上 */
+    const APPED = { source: `Object.defineProperty(navigator, 'standalone', { value: true })` }, t = await open('/about', { phone: true }), u = await signup(t, 'homey'); await t.cdp('Page.addScriptToEvaluateOnNewDocument', APPED); await t.at('/become'); await t.cdp('Page.reload'); await nap(900); await t.tap('新建或导入身份', '.page'); await t.until('到了网页端', `location.host.startsWith('zikaron.')`, 15); const there = await t.ev(`performance.getEntriesByType('navigation')[0].name`);
+    const b2 = await open('/', { phone: true }); await b2.cdp('Page.navigate', { url: there }); await b2.until('网页端', `!!document.querySelector('#at button')`, 15); await b2.fill('[name=name]', '两边'); await b2.tap('新建身份'); await b2.see('该账号正在桌面上的', 30); await b2.see(u.handle || 'homey', 5, '.sheet'); await b2.shot(join(OUT, 'carry.png')); await t.go(`${SITE}/become`); await t.see('将自动继续'); await nap(3500); if (await t.ev(`!!localStorage.getItem('nd.root')`)) throw new Error('没按就交了');
+    await b2.tap('交给该账号', '.sheet'); await b2.see('请回到桌面上的'); await t.see('确认将本站账号关联到你的身份', 10); if (await b2.ev(`!!localStorage.getItem('nd.zk.root')`)) throw new Error('浏览器里没登录的那一份也收下了'); await t.tap('确认关联'); await t.see('已确认，待上链'); /* 同一条链接再开一次，没有人在等 */ const again = await b2.ev(`fetch('/api/carry/' + '${'a'.repeat(24)}').then(r => r.status)`); if (again !== 404) throw new Error('没人等也答'); return [t, b2];
+  },
   async 手机顶上的添加条() {
     /* 手机浏览器里有，关掉就不再出现；会话页、电脑上没有；给了安装框的一点就弹 */
     const t = await open('/', { phone: true }); await t.cdp('Network.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36' }); await t.cdp('Page.reload'); await nap(600); await t.see('把 nedavah 添加到桌面'); await t.shot(join(OUT, 'addbar.png')); await t.tap('添加', '.addbar'); await t.until('步骤', `document.querySelectorAll('.sheet .steps3 li').length === 3`); await nap(300); await t.tap('关闭', '.sheet footer'); await nap(500);

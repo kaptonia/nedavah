@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod arbiters;
 pub mod backers;
 pub mod badges;
+pub mod carry;
 pub mod bindings;
 pub mod card;
 pub mod chat;
