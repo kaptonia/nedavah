@@ -1,5 +1,7 @@
 /* 从桌面图标打开时的版式，只在 html.app 下生效，网页的样子不受影响。
    疏密：屏边 20，分组内 18，同组之间 12，两组之间 28。分组是浅底、没有描边；表单直接落在屏上，不进框；主要的键固定在屏底。 */
+/* 从桌面打开的头一眼，页面画好就撤 */
+#opening{display:none}@media (display-mode:standalone){#opening{display:grid;place-items:center;position:fixed;inset:0;z-index:99;background:var(--bg);transition:opacity .18s}#opening svg{width:84px}#opening path{fill:var(--on)}#opening.off{opacity:0;pointer-events:none}}
 .app{--hh:56px;--sat:env(safe-area-inset-top);--sab:env(safe-area-inset-bottom);--pad:20px;--g:18px;-webkit-tap-highlight-color:transparent}
 .app body{font-size:15.5px;overscroll-behavior-y:none;-webkit-user-select:none;user-select:none}.app :is(p,input,textarea,pre,.mono,.msg,h1,.md){-webkit-user-select:text;user-select:text}
 .app #main{overflow-x:clip}.app .wrap{padding-inline:var(--pad)}.app .page{padding:4px 0 36px}.app .page>.wrap.col{gap:14px}
