@@ -41,7 +41,7 @@ export default async function (page, id) {
 /* 项目完成了，合约里的订阅还在：请作者去结束 */
 function still() { const e = el('div', { class: 'panel', hidden: true }); owing().then(v => { const n = v.chains.reduce((n, c) => n + c.still.length, 0); if (!n) return; e.hidden = false; put(e, el('p', { class: 'hint' }, S.take.still(n)), el('a', { class: 'btn sm', href: '/collect' }, S.take.endStill)); }).catch(() => { }); return e; }
 /* 收到的款项：只给作者自己看 */
-function money(m) {
+export function money(m) {
   const line = x => { const c = chainOf(x.chain), l = c && txLink(c, x.tx), k = [el('span', {}, el('b', {}, x.name || el('span', { class: 'mono' }, short(x.payer))), el('small', {}, day(x.at), x.monthly && ' · ' + S.sub.key)), el('strong', {}, usdc(x.value))]; return el('li', {}, l ? el('a', { href: l, target: '_blank', rel: 'noopener noreferrer' }, k) : el('div', {}, k)); };
   return el('section', { class: 'panel money' }, el('h3', {}, S.proj.money), el('p', { class: 'sum' }, usdc(m.sum), el('small', {}, 'USDC')), el('p', { class: 'hint' }, S.proj.moneySay(m.count)), m.list.length ? el('ul', {}, m.list.map(line)) : null);
 }

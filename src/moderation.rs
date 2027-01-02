@@ -83,6 +83,21 @@ fn is_down(app: &crate::App, kind: &str, t: &str) -> Option<bool> {
 }
 fn is_off(app: &crate::App, a: &str) -> bool { app.db.run(|c| c.query_row("SELECT suspended FROM accounts WHERE address=?", [a], |r| r.get(0)).optional()).ok().flatten().unwrap_or(false) }
 
+/// The accounts of whoever made the thing.
+fn whose(app: &crate::App, kind: &str, t: &str, proof: &Value) -> Vec<String> {
+    let of = |root: Option<String>| root.and_then(|r| crate::identity::kept(app, &r)).map(|a| a.0.here).unwrap_or_default();
+    match kind {
+        "work" | "note" => of(works::author_of(app, t).or_else(|| app.db.run(|c| c.query_row("SELECT root FROM notes WHERE work=?", [t], |r| r.get(0)).optional()).ok().flatten())),
+        "comment" => proof["from"].as_str().map(str::to_string).into_iter().collect(),
+        "item" | "project" | "badge" => of(proof["root"].as_str().map(str::to_string)),
+        _ => vec![],
+    }
+}
+/// Where it stands, for a link.
+fn at(kind: &str, t: &str, proof: &Value) -> Value {
+    let root = proof["root"].as_str().unwrap_or("");
+    match kind { "work" | "note" => json!(format!("/w/{t}")), "comment" => json!(format!("/w/{}#talk", proof["work"].as_str().unwrap_or(""))), "item" => json!(format!("/a/{root}/shop/{t}")), "project" => json!(format!("/p/{t}")), _ => Value::Null }
+}
 /// `down` and `up` are about the thing, `suspend` and `unsuspend` about who wrote it. Each is
 /// kept where it takes effect, so undoing one touches nothing else and two reports about one
 /// thing cannot disagree. `keep` only closes the report.
@@ -95,15 +110,17 @@ pub async fn act(State(app): S, Me(a): Me, Path(id): Path<i64>, Json(q): Json<Ac
     match (q.act.as_str(), kind.as_str()) {
         ("down" | "up", "work") => { app.db.run(|c| c.execute("UPDATE works SET hidden=? WHERE id=?", params![hide, target]))?; app.bus.say(format!("work:{target}"), "work", json!({"id": target})) }
         ("down" | "up", "note") => { app.db.run(|c| c.execute("UPDATE notes SET hidden=? WHERE work=?", params![hide, target]))?; app.bus.say(format!("work:{target}"), "work", json!({"id": target})) }
-        ("down" | "up", "comment") => { let w: Option<String> = app.db.run(|c| c.query_row("UPDATE comments SET gone=? WHERE id=? AND coalesce(gone,'')<>'self' RETURNING work", params![hide, target], |r| r.get(0)).optional())?; if let Some(w) = w { app.bus.say(format!("work:{w}"), "comment", json!({"work": w})) } }
+        ("down" | "up", "comment") => { if hide.is_some() { if let Ok(n) = target.parse() { crate::comments::quiet(&app, n) } } let w: Option<String> = app.db.run(|c| c.query_row("UPDATE comments SET gone=? WHERE id=? AND coalesce(gone,'')<>'self' RETURNING work", params![hide, target], |r| r.get(0)).optional())?; if let Some(w) = w { app.bus.say(format!("work:{w}"), "comment", json!({"work": w})) } }
         ("down" | "up", "item") => { app.db.run(|c| if hide.is_some() { c.execute("INSERT OR REPLACE INTO items_hidden VALUES(?,?)", [&target, &rule]) } else { c.execute("DELETE FROM items_hidden WHERE id=?", [&target]) })?; if let Some((_, r)) = crate::shop::named(&app, &target) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r})) } }
         ("down" | "up", "project" | "badge") => { let sql = if kind == "badge" { "UPDATE badges SET hidden=? WHERE id=? RETURNING root" } else { "UPDATE projects SET hidden=? WHERE id=? AND coalesce(hidden,'')<>'author' RETURNING root" }; let r: Option<String> = app.db.run(|c| c.query_row(sql, params![hide, target], |r| r.get(0)).optional())?; if let Some(r) = r { app.bus.say(format!("author:{r}"), "author", json!({"root": r})) } }
         ("down" | "up", "company") => { app.db.run(|c| c.execute("UPDATE companies SET hidden=? WHERE address=?", params![hide, target]))?; app.bus.say(format!("author:{target}"), "author", json!({"root": target})) }
-        ("suspend", _) => { let w = who.ok_or_else(|| err::form("no account"))?; if app.cfg.admins.contains(&w) { return Err(err::form("an admin")) } app.db.run(|c| c.execute("UPDATE accounts SET suspended=1 WHERE address=?", [&w]))?; notice(&app, &w, "suspended", json!({"rule": rule})) }
-        ("unsuspend", _) => { let w = who.ok_or_else(|| err::form("no account"))?; app.db.run(|c| c.execute("UPDATE accounts SET suspended=0 WHERE address=?", [&w]))?; }
+        ("suspend", _) => { let w = who.clone().ok_or_else(|| err::form("no account"))?; if app.cfg.admins.contains(&w) { return Err(err::form("an admin")) } app.db.run(|c| c.execute("UPDATE accounts SET suspended=1 WHERE address=?", [&w]))?; notice(&app, &w, "suspended", json!({"rule": rule})) }
+        ("unsuspend", _) => { let w = who.clone().ok_or_else(|| err::form("no account"))?; app.db.run(|c| c.execute("UPDATE accounts SET suspended=0 WHERE address=?", [&w]))?; }
         ("keep", _) => {}
         _ => return Err(err::form("act")),
     }
+    if matches!(q.act.as_str(), "down" | "up") { for h in whose(&app, &kind, &target, &proof) { notice(&app, &h, "house", json!({"act": q.act, "kind": kind, "title": proof["title"], "rule": rule, "href": at(&kind, &target, &proof)})) } }
+    if q.act == "unsuspend" { if let Some(w) = &who { notice(&app, w, "unsuspended", json!({})) } }
     app.db.run(|c| c.execute("UPDATE reports SET state='done', done_at=? WHERE id=?", params![now(), id]))?;
     Ok(Json(json!({})))
 }

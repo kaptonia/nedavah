@@ -39,17 +39,17 @@ export default async function (page, start) {
   /* 没有选会话时的右边 */
   const idle = () => el('div', { class: 'cblank big' }, el('i', {}, icon('chat', 34, 1.5)), el('b', {}, S.chat.pick), el('p', {}, S.chat.pickSay), me.v && el('div', { class: 'keys' }, btn(S.chat.newDm, newDm, 'sm'), btn(S.chat.newGroup, () => newGroup(), 'sm')));
   /* 换会话：新的在后面备好再换上 */
-  let turn = 0; const enter = async fresh => {
+  let turn = 0, stood = null; const enter = async fresh => {
     const n = ++turn, old = main, next = el('section', { class: 'cmain soon' }), was = close; close = null; was?.();
     if (!id) put(next, idle());
     else {
       if (!T.list.has(id) && !fresh) { if (me.v) await M.wake(); if (!T.list.has(id)) await M.reload(id); } if (n !== turn) return;
       if (!T.list.has(id)) put(next, el('div', { class: 'cblank big' }, me.v ? [el('b', {}, S.chat.gone), el('a', { class: 'btn', href: '/messages' }, S.back)] : [el('b', {}, S.chat.login), btn(S.in.go, () => openLogin(), 'primary')]));
     }
-    wrap.append(next); if (id && T.list.has(id)) { const r = room(next, id); close = r.close; await Promise.race([r.ready, wait(400)]); } if (n !== turn) return next.remove();
+    stood = T.list.get(id)?.me?.state; wrap.append(next); if (id && T.list.has(id)) { const r = room(next, id); close = r.close; await Promise.race([r.ready, wait(400)]); } if (n !== turn) return next.remove();
     wrap.classList.toggle('in', !!id); swap(old, next); main = next; if (id && !isPhone()) next.querySelector('.cinput textarea')?.focus({ preventScroll: true });
   };
-  frame(); list(); off.push(M.onTalks((k, i) => { list(); /* 被移出，或又回来了：画面跟着变，不为此再去问一遍 */ if (up && k === 'talk' && i === id && T.list.has(id) !== !!close) enter(true); }), onMe(() => { frame(); list(); if (up && id && (!close || !me.v)) enter(); }));
+  frame(); list(); off.push(M.onTalks((k, i) => { list(); /* 被移出，或又回来了：画面跟着变，不为此再去问一遍 */ if (up && k === 'talk' && i === id && (T.list.has(id) !== !!close || stood === 'pending' && T.list.get(id)?.me?.state === 'active')) enter(true); }), onMe(() => { frame(); list(); if (up && id && (!close || !me.v)) enter(); }));
   await enter(); up = true; list(); const clock = setInterval(list, 60000); off.push(() => clearInterval(clock));
   const leave = () => { turn++; close?.(); off.forEach(f => f()); }; leave.move = async to => { if (to === id) return; id = to; list(); await enter(); }; return leave;
 }

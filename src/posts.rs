@@ -74,7 +74,8 @@ fn kind(link: bool, first: Option<&Value>, pics: usize, body: &str) -> String {
     match (link, first) {
         (true, Some(c)) => of(c),
         (true, None) => "link".into(),
-        (false, Some(c)) if said < 300 && pics == 0 => of(c),
+        // A line or two beside a video present it; more than that is an article with a video in it.
+        (false, Some(c)) if said < 120 && pics == 0 => of(c),
         // A set of pictures has no more to say than a line or two to each.
         _ if said < 50 * pics => "pictures".into(),
         _ => "article".into(),

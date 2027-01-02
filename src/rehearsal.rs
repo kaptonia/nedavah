@@ -169,7 +169,7 @@ pub async fn state(State(app): S, h: HeaderMap) -> Api<Json<Value>> {
             "counts": {"accounts": count("accounts")?, "works": count("works")?, "comments": count("comments")?, "talks": count("talks")?, "messages": count("messages")?, "notices": count("notices")?, "reports": count("reports")?},
             "identities": rows(c, "SELECT root, read_at readAt, error FROM roots ORDER BY seen_at")?,
             "bindings": rows(c, "SELECT root, platform, handle, state, checked_at checkedAt, ok_at okAt FROM bindings ORDER BY root, platform")?,
-            "works": rows(c, "SELECT id, url, platform, kind, source, added_at at, gone_at goneAt FROM works ORDER BY added_at")?,
+            "works": rows(c, "SELECT id, url, platform, kind, source, added_at at, gone_at goneAt, hidden FROM works ORDER BY added_at")?,
             "records": rows(c, "SELECT work, root, entry, seq, content, state FROM records ORDER BY work, seq")?,
             "grants": rows(c, "SELECT work, badge, state, origin, at FROM grants ORDER BY at")?,
             "supports": rows(c, "SELECT id, root, work, project, chain, tx, block, payer, to_address toAddress, value, seen, state, at FROM supports ORDER BY id")?,

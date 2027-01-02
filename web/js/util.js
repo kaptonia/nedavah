@@ -132,7 +132,7 @@ export function avatar(p, size = 40) {
   const name = String(p?.name || p?.handle || (p?.address || p?.root || '').replace(/^0x/, '') || '?'), src = p?.avatar ? (p.avatar.startsWith('http') || p.avatar.startsWith('/') ? p.avatar : '/avatars/' + p.avatar + '.jpg') : null, key = p?.address || p?.root || name, h = [...key].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 6;
   const e = el('span', { class: 'av h' + h, style: `--s:${size}px`, 'aria-hidden': 'true' }, ([...name.trim()][0] || '?').toUpperCase()); if (src) { const i = el('img', { src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }); i.addEventListener('error', () => i.remove()); e.append(i); } return e;
 }
-export const tick = v => v && el('span', { class: 'tick', title: S.verified, 'aria-label': S.verified }, icon('seal', 16, 2));
+export const tick = v => !v ? null : el('span', { class: 'tick', title: S.verified, 'aria-label': S.verified }, icon('seal', 16, 2));
 /* 标识：小方块，与圆形的核验标记分开。名字后面只戴一枚；停上去说明是什么，点开是给它的作者 */
 export const TONES = Array(8).fill(0);
 export function face(b, size = 18) { const t = [...(b.glyph || b.name || '?')].slice(0, 2).join(''), e = el('span', { class: 'bdg t' + b.tone + ([...t].length > 1 && !b.pic ? ' duo' : ''), style: `--b:${size}px`, 'aria-hidden': 'true' }, b.pic ? null : t); if (b.pic) e.append(el('img', { src: `/avatars/${b.pic}.png`, alt: '' })); return e; }
@@ -148,7 +148,7 @@ export const empty = (t, ...k) => el('div', { class: 'empty' }, el('p', {}, t), 
 export const bones = (n = 3) => el('div', { class: 'bones', 'aria-hidden': 'true' }, Array.from({ length: n }, () => el('div', { class: 'bone' }, el('i'), el('div', {}, el('i'), el('i')))));
 export const field = (label, input, hint) => el('label', { class: 'field' }, el('span', {}, label), input, hint && el('small', {}, hint));
 export const line = (k, v, more) => el('div', { class: 'row' }, el('span', { class: 'k' }, k), el('span', { class: 'v' }, v), more);
-export function toggle(on, change) { const b = el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(!!on), onclick: async () => { const v = b.getAttribute('aria-checked') !== 'true'; b.setAttribute('aria-checked', String(v)); try { await change(v); } catch (e) { b.setAttribute('aria-checked', String(!v)); toast(why(e)); } } }, el('i')); return b; }
+export function toggle(on, change, label) { const b = el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-label': label, 'aria-checked': String(!!on), onclick: async () => { const v = b.getAttribute('aria-checked') !== 'true'; b.setAttribute('aria-checked', String(v)); try { await change(v); } catch (e) { b.setAttribute('aria-checked', String(!v)); toast(why(e)); } } }, el('i')); return b; }
 export const seg = (items, cur, pick) => { const w = el('div', { class: 'seg', role: 'tablist' }, items.map(([k, t]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === cur), onclick: e => { for (const b of w.children) b.setAttribute('aria-selected', String(b === e.currentTarget)); pick(k); } }, t))); return w; };
 export const b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
 export const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));

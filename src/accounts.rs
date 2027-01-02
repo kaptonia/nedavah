@@ -297,8 +297,8 @@ pub async fn people(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Q
     limit(&app, &ip, "find", 120)?;
     let w = q.q.trim().trim_start_matches('@').to_lowercase();
     if w.is_empty() { return Ok(Json(json!({"people": []}))) }
-    let like = format!("%{}%", w.replace(['%', '_', '\\'], ""));
-    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT address FROM accounts WHERE suspended=0 AND handle IS NOT NULL AND (handle LIKE ?1 OR lower(name) LIKE ?1 OR address=?2) ORDER BY handle<>?2, length(handle) LIMIT 12")?; let r = s.query_map(params![like, w], |r| r.get(0))?.collect(); r })?;
+    let like = format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT address FROM accounts WHERE suspended=0 AND handle IS NOT NULL AND (handle LIKE ?1 ESCAPE '\\' OR lower(name) LIKE ?1 ESCAPE '\\' OR address=?2) ORDER BY handle<>?2, length(handle) LIMIT 12")?; let r = s.query_map(params![like, w], |r| r.get(0))?.collect(); r })?;
     Ok(Json(json!({"people": v.iter().map(|x| card(&app, x)).collect::<Vec<_>>()})))
 }
 

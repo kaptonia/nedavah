@@ -38,9 +38,9 @@ export async function today(dir, mine) {
 }
 /* 找：词都要对上，标题与主题在前，作者名在后 */
 export function search(q, { works, authors }) {
-  const ws = q.trim().toLowerCase().split(/\s+/).filter(Boolean); if (!ws.length) return { works: [], authors: [] };
+  const ws = q.trim().toLowerCase().split(/\s+/).map(x => x.replace(/^@(?=.)/, '')).filter(Boolean); if (!ws.length) return { works: [], authors: [] };
   const all = ws.length === 1 && ws[0].length > 4 ? (() => { const p = parse(q); return p.yes.length ? p : { yes: ws, no: [], kinds: [] }; })() : { yes: ws, no: [], kinds: [] };
   const w = works.map(w => { const h = text(w); if (all.no.some(x => fits(x, h))) return null; let s = 0; for (const x of all.yes) { const f = fits(x, h); if (!f) return null; s += f + (w.title.toLowerCase().includes(x) ? .5 : 0); } if (all.kinds.length && !all.kinds.includes(w.kind)) s -= .5; return { w, s }; }).filter(Boolean).sort((a, b) => b.s - a.s || (b.w.published || 0) - (a.w.published || 0)).slice(0, 60).map(x => x.w);
-  const a = authors.filter(a => { const h = [a.name, a.bio, ...a.accounts.flatMap(x => [x.handle, x.display])].join(' ').toLowerCase(); return all.yes.every(x => fits(x, h)); }).slice(0, 20);
+  const a = authors.filter(a => { const h = [a.name, ...(a.also || []), a.bio, ...a.accounts.flatMap(x => [x.handle, x.display])].join(' ').toLowerCase(); return all.yes.every(x => fits(x, h)); }).slice(0, 20);
   return { works: w, authors: a };
 }

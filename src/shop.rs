@@ -71,6 +71,8 @@ fn shop(app: &App, root: &str) -> Option<Shop> {
     let panel = panel.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_else(|| vec![if guild.is_empty() { arbiters::ours(app) } else { Seat { kind: "guild".into(), address: guild } }]);
     Some(Shop { open, panel, about })
 }
+/// The seller sees the shop also while it is closed.
+pub fn kept_by(app: &App, root: &str) -> bool { shop(app, root).is_some() }
 pub fn is_open(app: &App, root: &str) -> bool { shop(app, root).is_some_and(|s| s.open) && crate::bindings::joined(app, root) }
 /// Follows the chains and reads them anew when something happened, or when a
 /// shop, a picture or an identity changed.
@@ -93,6 +95,9 @@ pub async fn run(app: Arc<App>) {
 }
 struct Changed { chain: u64, seller: String, title: String, at: String, /** The seller has heard of it already. */ known: bool, state: &'static str, until: Option<i64> }
 /// Until when the buyer of a delivered order may confirm or ask for a refund.
+/// Until when the seller of an open order has to deliver.
+fn deliver_by(o: &derive::Order) -> Option<i64> { (o.status == "opened").then(|| o.events.iter().find(|e| e.k == "opened").map(|e| e.time + o.delivery_window as i64)).flatten() }
+fn told_json(o: &derive::Order) -> Value { o.to_json(deliver_by(o), (o.status == "delivered").then(|| confirm_by(o)).flatten(), false) }
 fn confirm_by(o: &derive::Order) -> Option<i64> { o.events.iter().rev().find(|e| e.k == "delivered").map(|e| e.time + o.confirm_window as i64) }
 async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) -> Result<Option<String>> {
     let mut inp = store.read(|c| derive::load(c)).await?;
@@ -115,7 +120,14 @@ async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) 
     for (r, h) in shelves(app) { if had.get(&r) != Some(&h) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r})) } }
     if !changed.is_empty() { app.bus.say("shop:all", "shop", json!({})) }
     if was { for x in &changed {
-        for (r, a) in owners(app, &x.seller) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r, "order": x.at})); if !x.known { for h in &a.here { notice(app, h, "order", json!({"title": x.title, "order": x.at})) } } }
+        for (r, a) in owners(app, &x.seller) {
+            app.bus.say(format!("shop:{r}"), "shop", json!({"root": r, "order": x.at}));
+            for h in &a.here {
+                if !x.known { notice(app, h, "order", json!({"title": x.title, "order": x.at, "chain": x.chain})) }
+                // What the seller did is no news to the seller; what the buyer, the judge or the time did is.
+                else if !["opened", "delivered"].contains(&x.state) { notice(app, h, "sale", json!({"title": x.title, "order": x.at, "chain": x.chain, "state": x.state})) }
+            }
+        }
         // The buyer may have closed every page of Eravon: the account the order was handed in with hears of it here.
         let to: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT account FROM purchases WHERE order_address=?")?; let r = s.query_map([&x.at], |r| r.get(0))?.collect(); r }).unwrap_or_default();
         for h in to { notice(app, &h, "bought", json!({"title": x.title, "order": x.at, "chain": x.chain, "state": x.state, "until": x.until})) }
@@ -144,7 +156,7 @@ async fn fund(app: &App, chain: u64, at: &str) -> Option<u128> {
 pub fn held(app: &App) -> (Vec<Value>, Vec<Value>) {
     let Some(s) = app.shop.snap() else { return Default::default() };
     let ours = |seller: &str| !owners(app, seller).is_empty();
-    (s.orders.iter().filter(|o| ours(&o.seller)).map(|o| o.to_json(None, None, false)).collect(), s.catalog["items"].as_array().into_iter().flatten().filter(|i| i["seller"].as_str().is_some_and(ours)).cloned().collect())
+    (s.orders.iter().filter(|o| ours(&o.seller)).map(told_json).collect(), s.catalog["items"].as_array().into_iter().flatten().filter(|i| i["seller"].as_str().is_some_and(ours)).cloned().collect())
 }
 /// How far each of the shops' chains has been read.
 pub async fn read_to(app: &App) -> Vec<Value> {
@@ -166,17 +178,28 @@ pub fn named(app: &App, id: &str) -> Option<(String, String)> {
 }
 fn sort(i: &Value) -> &'static str { if i["phases"].as_array().is_some_and(|p| p.len() > 1) || i["category"].as_str().is_some_and(|c| c.starts_with("services/")) { "commission" } else if i["delivery"] == "digital" { "digital" } else { "goods" } }
 /// Who may be drawn for a listing, as its seller signed it.
-fn panel_of(app: &App, terms: &str) -> Vec<Seat> { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.panel.iter().map(|(j, a)| Seat { kind: if *j { "judge" } else { "guild" }.into(), address: a.clone() }).collect()).unwrap_or_default() }
-/// Only our own guild's rates are known here; another's are read by Eravon.
-fn sole(app: &App, panel: &[Seat]) -> bool { panel == [arbiters::ours(app)] }
+fn panel_of(app: &App, terms: &str) -> Vec<(Seat, String)> { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.panel.iter().map(|(j, a, q)| (Seat { kind: if *j { "judge" } else { "guild" }.into(), address: a.clone() }, q.clone())).collect()).unwrap_or_default() }
+/// Whether the seller's deposit holds for one order at this price: for somebody at least of those
+/// who may judge, since the buyer chooses among them. None: not known, and Eravon will say.
+async fn backed(app: &App, chain: u64, at: &str, amount: u128, panel: &[(Seat, String)]) -> Option<bool> {
+    let asks: Vec<Option<u128>> = panel.iter().map(|(s, q)| arbiters::rates(app, s, q).and_then(|r| r.deposit(amount))).collect();
+    let least = asks.iter().flatten().min()?;
+    let have = fund(app, chain, at).await?;
+    if have >= *least { Some(true) } else if asks.iter().all(Option::is_some) { Some(false) } else { None }
+}
 
+/// Whether a price shown already carries freight.
+fn posted(i: &Value) -> bool {
+    let has = |x: &Value| x["freight"]["postage"].as_str().is_some_and(|p| p.chars().any(|c| ('1'..='9').contains(&c)));
+    has(i) || i["parts"].as_array().is_some_and(|v| v.iter().any(has))
+}
 pub async fn show(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
     let root = root.to_lowercase();
     let own = me.as_ref().is_some_and(|m| identity::root_of(&app, m).as_deref() == Some(&root));
     let s = shop(&app, &root).unwrap_or(Shop { open: false, panel: vec![arbiters::ours(&app)], about: String::new() });
     if !own && !is_open(&app, &root) { return Err(err::missing("shop")) }
     let sellers = identity::kept(&app, &root).map(|a| a.0.shops).unwrap_or_default();
-    let v: Vec<Value> = items(&app, &root).iter().map(|i| json!({"id": i["id"], "title": i["title"], "price": i["price"], "priceTo": i["priceTo"], "kind": sort(i), "image": i["images"][0]["sha256"], "stages": i["phases"].as_array().map(Vec::len), "soldOut": i["soldOut"], "until": if own { i["phases"][0]["listings"][0]["expiry"].clone() } else { Value::Null }})).collect();
+    let v: Vec<Value> = items(&app, &root).iter().map(|i| json!({"id": i["id"], "title": i["title"], "price": i["price"], "priceTo": i["priceTo"], "kind": sort(i), "image": i["images"][0]["sha256"], "stages": i["phases"].as_array().map(Vec::len), "soldOut": i["soldOut"], "posted": posted(i), "until": if own { i["phases"][0]["listings"][0]["expiry"].clone() } else { Value::Null }})).collect();
     let waiting = if own { receipts::waiting(&app, &sellers, &opened_all(&app)) } else { vec![] };
     Ok(Json(json!({"root": root, "open": s.open, "about": s.about, "panel": arbiters::told(&app, &s.panel), "items": v, "sellers": sellers, "mine": own, "waiting": waiting, "off": if own { refused(&app, &sellers) } else { vec![] }, "past": if own { past(&app, &sellers, &v) } else { vec![] }, "ready": app.shop.snap().is_some_and(|x| x.ready)})))
 }
@@ -184,17 +207,16 @@ pub async fn item(State(app): S, Path((root, id)): Path<(String, String)>) -> Ap
     let root = root.to_lowercase();
     if !is_open(&app, &root) { return Err(err::missing("shop")) }
     let mut i = items(&app, &root).into_iter().find(|i| i["id"] == id.as_str()).ok_or_else(|| err::missing("item"))?;
-    let g = &app.cfg.guild;
     let kind = sort(&i);
     let panel = i["phases"][0]["listings"][0]["termsHash"].as_str().map(|t| panel_of(&app, t)).unwrap_or_default();
-    let ours = sole(&app, &panel);
-    let (mut short, mut known) = (false, ours);
+    let (mut short, mut known) = (false, true);
     let (mut phases, mut parts) = (i["phases"].take(), i["parts"].take());
     for p in phases.as_array_mut().into_iter().flatten().chain(parts.as_array_mut().into_iter().flatten()) {
         let amount: u128 = p["amount"].as_str().and_then(|a| a.parse().ok()).unwrap_or(0);
         for l in p["listings"].as_array_mut().into_iter().flatten() {
             let (Some(c), Some(f)) = (l["chain"].as_u64(), l["fund"].as_str().map(str::to_string)) else { continue };
-            if ours { match fund(&app, c, &f).await { None => known = false, Some(have) => { let ok = have >= amount * u128::from(g.premium_bps + g.fee_bps) / 10_000; l["backed"] = json!(ok); short |= !ok; } } }
+            let who = l["termsHash"].as_str().map(|t| panel_of(&app, t)).unwrap_or_default();
+            match backed(&app, c, &f, amount, &who).await { None => known = false, Some(ok) => { l["backed"] = json!(ok); short |= !ok; } }
         }
     }
     i["phases"] = phases;
@@ -206,7 +228,7 @@ pub async fn item(State(app): S, Path((root, id)): Path<(String, String)>) -> Ap
     // One customer of a commission in three stages leaves three orders and takes one place.
     if i["phases"].as_array().is_some_and(|p| p.len() > 1) { let n = customers(&app, &id); i["opened"] = json!(n); if let Some(max) = i["limit"]["max"].as_u64() { i["limit"] = json!({"max": max, "opened": n, "left": max.saturating_sub(n)}) } }
     i["short"] = json!(short);
-    Ok(Json(json!({"item": i, "panel": arbiters::told(&app, &panel), "author": crate::works::author_json(&app, &root)})))
+    Ok(Json(json!({"item": i, "panel": arbiters::told_at(&app, &panel), "author": crate::works::author_json(&app, &root)})))
 }
 
 /// How many customers an item has had: its orders, or for a commission those of its first stage.
@@ -266,14 +288,14 @@ pub async fn offer(State(app): S, Path((root, number)): Path<(String, String)>) 
     let (first, stages) = (l[0], l[0].l.stages());
     // Every stage has to be there, or the buyer would enter an agreement with a part missing.
     let whole = |chain: u64| (1..=stages).all(|n| l.iter().any(|r| r.on_sale && r.l.chain == chain && r.l.stage() == n));
-    let (mut phases, mut total, mut short, mut known) = (vec![], 0u128, false, sole(&app, &panel_of(&app, &l[0].l.terms_hash)));
-    let (ours, panel) = (known, panel_of(&app, &l[0].l.terms_hash));
+    let (mut phases, mut total, mut short, mut known) = (vec![], 0u128, false, true);
+    let panel = panel_of(&app, &l[0].l.terms_hash);
     for n in 1..=stages {
         let mut of = l.iter().filter(|r| r.l.stage() == n);
         let Some(r) = of.clone().find(|r| r.on_sale).or_else(|| of.next()) else { continue };
         let amount: u128 = r.l.amount.parse().unwrap_or(0);
         total += amount;
-        if ours { match fund(&app, r.l.chain, &r.l.fund).await { None => known = false, Some(have) => short |= have < amount * u128::from(app.cfg.guild.premium_bps + app.cfg.guild.fee_bps) / 10_000 } }
+        match backed(&app, r.l.chain, &r.l.fund, amount, &r.l.panel.iter().map(|(j, a, q)| (Seat { kind: if *j { "judge" } else { "guild" }.into(), address: a.clone() }, q.clone())).collect::<Vec<_>>()).await { None => known = false, Some(ok) => short |= !ok }
         let links: Vec<Value> = l.iter().filter(|x| x.l.stage() == n && x.on_sale && whole(x.l.chain)).map(|x| json!({"chain": x.l.chain, "payLink": x.l.pay_link()})).collect();
         phases.push(json!({"stage": n, "title": r.l.title, "price": akhuzan_market::num::price(&r.l.amount, consts::DECIMALS), "deliveryWindow": r.l.delivery_window, "delivery": r.l.delivery, "listings": links}));
     }
@@ -283,7 +305,7 @@ pub async fn offer(State(app): S, Path((root, number)): Path<(String, String)>) 
     let open = phases.len() as u64 == stages && phases[0]["listings"].as_array().is_some_and(|x| !x.is_empty());
     Ok(Json(json!({"state": if order.is_some() { "taken" } else if paid.is_some() { "paid" } else if open { "open" } else if first.l.expiry as i64 <= now() || l.iter().all(|r| !r.on_sale) { "gone" } else { "waiting" },
         "description": first.l.description, "price": akhuzan_market::num::price(&total.to_string(), consts::DECIMALS), "physical": first.block.as_ref().is_some_and(|b| b.physical()), "phases": phases, "confirmWindow": first.l.confirm_window,
-        "tiers": first.l.tiers.iter().map(|t| json!({"buyerBps": t.buyer_bps, "note": t.note})).collect::<Vec<_>>(), "expiry": first.l.expiry, "short": short, "backed": known && !short, "panel": arbiters::told(&app, &panel),
+        "tiers": first.l.tiers.iter().map(|t| json!({"buyerBps": t.buyer_bps, "note": t.note})).collect::<Vec<_>>(), "expiry": first.l.expiry, "short": short, "backed": known && !short, "panel": arbiters::told_at(&app, &panel),
         "order": order.map(|o| json!({"chain": o.chain, "order": o.instance})).or(paid.map(|(c, o)| json!({"chain": c, "order": o})))})))
 }
 /// Each stage is a case of its own under its own text. Where a later stage says something else
@@ -352,9 +374,9 @@ pub fn title_of(app: &App, terms: &str) -> String { app.shop.snap().iter().flat_
 /// How an order stands or ended. The contract ends a case nobody took the way it ends one whose judge
 /// left; the log beside it tells the two apart. A case that lapses does so for want of a ruling, or
 /// because its judge left.
-fn state(o: &derive::Order) -> &'static str { match o.outcome { Some("resigned") if o.events.iter().rev().find(|e| ["resigned", "unseated"].contains(&e.k)).is_some_and(|e| e.k == "unseated") => "unseated", Some("lapsed") if o.lapse_cause == Some("resigned") => "left", x => x.unwrap_or(o.status) } }
+fn state(o: &derive::Order) -> &'static str { match o.outcome { Some("resigned") if o.events.iter().rev().find(|e| ["resigned", "unseated"].contains(&e.k)).is_some_and(|e| e.k == "unseated") => "unseated", Some("lapsed") if o.lapse_cause == Some("resigned") => "left", Some("ruled") if o.refund_bps == Some(0) => "ruled-paid", Some("ruled") if o.refund_bps == Some(10_000) => "ruled-back", x => x.unwrap_or(o.status) } }
 async fn order_json(app: &App, o: &derive::Order) -> Value {
-    let mut v = o.to_json(None, None, false);
+    let mut v = told_json(o);
     if o.outcome.is_some() { v["outcome"] = json!(state(o)) }
     let own = owners(app, &o.seller);
     // The kernel looks for the next stage among what is on the shelf; an offer never is.
@@ -422,6 +444,8 @@ mod tests {
         assert_eq!(state(&o), "lapsed");
         o.lapse_cause = Some("resigned");
         assert_eq!(state(&o), "left");
+        o.outcome = Some("ruled");
+        for (bps, want) in [(0, "ruled-paid"), (10_000, "ruled-back"), (5000, "ruled")] { o.refund_bps = Some(bps); assert_eq!(state(&o), want); }
         let mut o = blank(); o.status = "delivered";
         assert_eq!(state(&o), "delivered");
     }

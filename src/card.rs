@@ -248,7 +248,7 @@ fn wrapped(f: &Face, t: &str, size: f32, most: f32, rows: usize) -> Vec<String> 
 /// All that is on a card; when any of it changes, the card has a new address.
 #[derive(Clone, serde::Serialize)]
 struct Who { key: String, name: String, handle: Option<String>, bio: Option<String>, verified: bool, on: Vec<String>, face: Option<String> }
-fn platform(p: &str, handle: &str) -> String { match p { "youtube" => "YouTube", "x" => "X", "github" => "GitHub", "bilibili" => "Bilibili", "substack" => "Substack", "soundcloud" => "SoundCloud", "pixiv" => "Pixiv", _ => handle }.into() }
+fn platform(p: &str, handle: &str) -> String { match p { "youtube" => "YouTube", "x" => "X", "github" => "GitHub", "bilibili" => "Bilibili", "substack" => "Substack", "soundcloud" => "SoundCloud", "pixiv" => "Pixiv", "nedavah" | "here" => "nedavah", _ => handle }.into() }
 /// `a-0x…` is a creator by their identity, `u-0x…` an account.
 fn who(app: &App, id: &str) -> Option<Who> {
     let text = |v: &Value| v.as_str().map(str::to_string).filter(|s| !s.is_empty());
@@ -342,7 +342,7 @@ fn piece(app: &App, id: &str) -> Option<Piece> {
         let n = grants::records_brief(app, i)["ok"].as_i64().unwrap_or(0);
         let mut facts = vec![platform(w["platform"].as_str()?, w["handle"].as_str().unwrap_or(""))];
         // Beside a cover there is room for one of the two.
-        if cover.is_none() || n == 0 { if let Some(t) = w["published"].as_i64() { facts.push(accounts::iso(t)[..10].into()) } }
+        if cover.is_none() || n == 0 { if let Some(t) = w["published"].as_i64() { /* the picture cannot know whose clock reads it: Chinese cards go by Beijing time, the others by UTC */ facts.push(accounts::iso(t + if zh { 8 * 3600 } else { 0 })[..10].into()) } }
         if n > 0 { facts.push(if zh { format!("{n} 个版本已核验") } else { format!("{n} version{} verified", if n == 1 { "" } else { "s" }) }) }
         let (by, face) = whose(&root);
         writable(&title)?;

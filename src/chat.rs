@@ -236,7 +236,8 @@ pub async fn messages(State(app): S, Maybe(me): Maybe, Path(id): Path<String>, Q
     let more = v.len() as i64 == n;
     if q.after.is_none() { v.reverse() }
     let mut out = json!({"messages": v, "more": more});
-    if t.kind == "room" { let who: Vec<String> = v.iter().filter_map(|m| m["from"].as_str().map(str::to_string)).collect(); out["people"] = json!(cards(&app, &who)); }
+    // Who wrote and has left is no member any more, and keeps the name beside what was written.
+    { let who: Vec<String> = v.iter().filter_map(|m| m["from"].as_str().map(str::to_string)).collect(); out["people"] = json!(cards(&app, &who)); }
     Ok(Json(out))
 }
 
@@ -447,6 +448,7 @@ pub async fn kick(State(app): S, Me(a): Me, Path((id, who)): Path<(String, Strin
     let o = seat(&app, &id, &who).ok_or_else(|| err::missing("member"))?;
     if !boss(&s) || who == a || o.role == "owner" || (o.role == "admin" && s.role != "owner") || t.kind == "dm" || t.kind == "shop" { return Err(err::forbidden("not above them")) }
     go(&app, &t, &who, if o.state == "pending" { "left" } else { "removed" })?;
+    if o.state != "pending" { crate::accounts::notice(&app, &who, "kicked", json!({})) }
     Ok(Json(view(&app, &talk(&app, &id)?, Some(&a))))
 }
 /// Leaves a group or a room. A private talk is refused (a request) or put away.

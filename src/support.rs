@@ -188,7 +188,7 @@ pub struct Paid<'a> { pub plan: &'a str, pub chain: u64, pub root: &'a str, pub 
 pub async fn from_plan(app: &App, p: Paid<'_>, tx: &str, mark: i64, first: bool) -> anyhow::Result<()> {
     let l = transfers(app, p.chain, tx).await?.ok_or_else(|| anyhow::anyhow!("no receipt for {tx}"))?;
     let Some(m) = l.into_iter().filter(|m| m.from == p.payer && m.to == p.to && m.log < mark).max_by_key(|m| m.log) else { return Ok(()) };
-    if p.project.is_some() { projects::signed(app, p.project, p.chain as i64, tx, m.log, &m.from, &m.value.to_string(), m.time) }
+    projects::signed(app, p.root, p.project, p.chain as i64, tx, m.log, &m.from, &m.value.to_string(), m.time);
     if first && !p.name.is_empty() { let _ = app.db.run(|c| c.execute("INSERT OR IGNORE INTO supports(plan,project,seen,root,work,chain,tx,log_index,block,block_hash,time,payer,to_address,value,account,name,words,state,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'settling',?)", params![p.plan, p.project, p.seen, p.root, p.work, p.chain as i64, tx, m.log, m.block as i64, m.hash, m.time, p.payer, p.to, m.value.to_string(), p.account, p.name, p.words, now()])); }
     tell(app, p.root, p.work);
     Ok(())
@@ -217,7 +217,7 @@ pub async fn settle(app: Arc<App>) {
             let Ok(got) = transfers(&app, chain as u64, &tx).await else { continue };
             let still = got.into_iter().flatten().find(|m| m.log == log || m.block != block as u64);
             let _ = app.db.run(|d| match &still { Some(m) => d.execute("UPDATE supports SET state='settled', block=?, block_hash=?, log_index=? WHERE id=?", params![m.block as i64, m.hash, m.log, id]), None => d.execute("DELETE FROM supports WHERE id=?", [id]) });
-            if let Some(m) = &still { let p: Option<Option<String>> = app.db.run(|d| d.query_row("SELECT project FROM supports WHERE id=?", [id], |r| r.get(0)).optional()).ok().flatten(); projects::signed(&app, p.flatten().as_deref(), chain, &tx, m.log, &m.from, &m.value.to_string(), m.time) }
+            if let Some(m) = &still { let p: Option<Option<String>> = app.db.run(|d| d.query_row("SELECT project FROM supports WHERE id=?", [id], |r| r.get(0)).optional()).ok().flatten(); projects::signed(&app, &root, p.flatten().as_deref(), chain, &tx, m.log, &m.from, &m.value.to_string(), m.time) }
             tell(&app, &root, work.as_deref());
         }
     }

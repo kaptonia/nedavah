@@ -169,6 +169,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/authors/{root}", get(works::author))
         .route("/authors/{root}/check", post(works::check))
         .route("/authors/{root}/pay", get(support::pay))
+        .route("/authors/{root}/meant", post(projects::meant_for))
         .route("/authors/{root}/price", put(monthly::set_price))
         .route("/authors/{root}/enough", put(support::enough).delete(support::more))
         .route("/supports/challenge", post(support::challenge)).route("/supports", post(support::claim))

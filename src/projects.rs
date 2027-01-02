@@ -203,16 +203,22 @@ pub async fn cover(State(app): S, Me(a): Me, body: Bytes) -> Api<Json<Value>> {
 #[derive(Deserialize)]
 pub struct Meant { chain: u64, value: String, payer: Option<String> }
 pub async fn meant(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Path(id): Path<String>, Json(q): Json<Meant>) -> Api<Json<Value>> {
-    limit(&app, &ip, "meant", 20)?;
     let p = load(&app, &id).filter(|p| here(&app, p)).ok_or_else(|| err::missing("project"))?;
-    let to = match payable(&app, &p.root, None, Some(&id)).await? { Ok(x) => x.to, Err(v) => return Ok(Json(v)) };
+    announced(&app, &ip, &p.root, Some(&id), q).await
+}
+/// The same for an author: a payment whose payer gives no name leaves nothing else here, and the
+/// author would not know that it came by this site.
+pub async fn meant_for(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Path(root): Path<String>, Json(q): Json<Meant>) -> Api<Json<Value>> { announced(&app, &ip, &root.to_lowercase(), None, q).await }
+async fn announced(app: &Arc<App>, ip: &str, root: &str, project: Option<&str>, q: Meant) -> Api<Json<Value>> {
+    limit(app, ip, "meant", 20)?;
+    let to = match payable(app, root, None, project).await? { Ok(x) => x.to, Err(v) => return Ok(Json(v)) };
     let payer = q.payer.as_deref().map(|x| parse_address(x).ok_or_else(|| err::form("payer"))).transpose()?;
     let value: u128 = q.value.parse().ok().filter(|v| *v > 0).ok_or_else(|| err::form("value"))?;
     let c = app.chain(q.chain).ok_or_else(|| err::form("chain"))?;
     let next = c.rpc.block_number().await.map_err(|e| err::unread(e.to_string()))?;
     let key = hex_encode(&random::<16>()?);
     let (t, by_code) = (now(), payer.is_none());
-    app.db.run(|d| d.execute("INSERT INTO meant(id,project,chain,to_address,value,payer,nots,next,after,until) VALUES(?,?,?,?,?,?,'[]',?,?,?)", params![key, id, q.chain as i64, to, value.to_string(), payer, next as i64, if by_code { t + 600 } else { t }, t + if by_code { 3600 } else { 6 * 3600 }]))?;
+    app.db.run(|d| d.execute("INSERT INTO meant(id,project,root,chain,to_address,value,payer,nots,next,after,until) VALUES(?,?,?,?,?,?,?,'[]',?,?,?)", params![key, project.unwrap_or(""), root, q.chain as i64, to, value.to_string(), payer, next as i64, if by_code { t + 600 } else { t }, t + if by_code { 3600 } else { 6 * 3600 }]))?;
     Ok(Json(json!({"id": key})))
 }
 #[derive(Deserialize)]
@@ -225,13 +231,16 @@ pub async fn told(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Pat
 }
 pub async fn unmeant(State(app): S, Path(key): Path<String>) -> Api<Json<Value>> { app.db.run(|d| d.execute("DELETE FROM meant WHERE id=?", [&key]))?; Ok(Json(json!({}))) }
 
-struct Open { id: String, project: String, chain: u64, to: String, value: String, payer: Option<String>, nots: Vec<String>, next: u64, until: i64 }
+struct Open { id: String, project: String, root: String, chain: u64, to: String, value: String, payer: Option<String>, nots: Vec<String>, next: u64, until: i64 }
 /// Looks on the chain for the payments that were announced.
 pub async fn books(app: Arc<App>) {
     let pad = |a: &str| format!("0x{:0>64}", a.trim_start_matches("0x"));
+    // Named payments to authors were not in the book before.
+    let _ = app.db.run(|c| c.execute("INSERT OR IGNORE INTO paid(chain,tx,log_index,project,root,payer,value,time) SELECT chain,tx,log_index,'',root,payer,value,time FROM supports WHERE state='settled' AND project IS NULL", []));
     loop {
+        unnamed(&app);
         tokio::time::sleep(std::time::Duration::from_secs(if app.cfg.sample { 2 } else { 20 })).await;
-        let v: Vec<Open> = app.db.run(|c| { let mut s = c.prepare("SELECT id,project,chain,to_address,value,payer,nots,next,until FROM meant WHERE after<=? ORDER BY until LIMIT 200")?; let r = s.query_map([now()], |r| Ok(Open { id: r.get(0)?, project: r.get(1)?, chain: r.get::<_, i64>(2)? as u64, to: r.get(3)?, value: r.get(4)?, payer: r.get(5)?, nots: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), next: r.get::<_, i64>(7)? as u64, until: r.get(8)? }))?.collect(); r }).unwrap_or_default();
+        let v: Vec<Open> = app.db.run(|c| { let mut s = c.prepare("SELECT id,project,chain,to_address,value,payer,nots,next,until,root FROM meant WHERE after<=? ORDER BY until LIMIT 200")?; let r = s.query_map([now()], |r| Ok(Open { id: r.get(0)?, project: r.get(1)?, chain: r.get::<_, i64>(2)? as u64, to: r.get(3)?, value: r.get(4)?, payer: r.get(5)?, nots: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), next: r.get::<_, i64>(7)? as u64, until: r.get(8)?, root: r.get(9)? }))?.collect(); r }).unwrap_or_default();
         let mut heads = std::collections::HashMap::new();
         for m in v {
             let Some(c) = app.chain(m.chain) else { continue };
@@ -247,29 +256,40 @@ pub async fn books(app: Arc<App>) {
                 if u128::from_str_radix(d.trim_start_matches("0x"), 16).ok().map(|v| v.to_string()).as_deref() != Some(&m.value) || m.nots.contains(&tx) { continue }
                 let from = x["topics"][1].as_str().map(|t| format!("0x{}", t[26..].to_lowercase())).unwrap_or_default();
                 let Ok(at) = c.rpc.block_time(b).await else { continue };
-                if enter(&app, &m.project, m.chain, &tx, n as i64, &from, &m.value, at) { done = true; break }
+                if enter(&app, &m.project, &m.root, m.chain, &tx, n as i64, &from, &m.value, at) { done = true; break }
             }
             let _ = app.db.run(|d| if done || now() > m.until { d.execute("DELETE FROM meant WHERE id=?", [&m.id]) } else { d.execute("UPDATE meant SET next=? WHERE id=?", params![upto as i64 + 1, m.id]) });
         }
     }
 }
 #[allow(clippy::too_many_arguments)]
-fn enter(app: &App, project: &str, chain: u64, tx: &str, log: i64, from: &str, value: &str, at: i64) -> bool {
+fn enter(app: &App, project: &str, root: &str, chain: u64, tx: &str, log: i64, from: &str, value: &str, at: i64) -> bool {
     // What the payer has signed for stands before what a page said.
-    let n = app.db.run(|c| c.execute("INSERT OR IGNORE INTO paid(chain,tx,log_index,project,payer,value,time) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS(SELECT 1 FROM supports WHERE chain=?1 AND tx=?2 AND log_index=?3 AND project IS NOT ?4)", params![chain as i64, tx, log, project, from, value, at])).unwrap_or(0);
-    if n > 0 { if let Some(p) = load(app, project) { tell(app, &p) } }
+    let n = app.db.run(|c| c.execute("INSERT OR IGNORE INTO paid(chain,tx,log_index,project,root,payer,value,time,told) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0 WHERE NOT EXISTS(SELECT 1 FROM supports WHERE chain=?1 AND tx=?2 AND log_index=?3 AND coalesce(project,'')<>?4)", params![chain as i64, tx, log, project, root, from, value, at])).unwrap_or(0);
+    if n > 0 { match load(app, project) { Some(p) => tell(app, &p), None => app.bus.say(format!("author:{root}"), "author", json!({"root": root})) } }
     n > 0
 }
 /// A signed payment has settled: its signer says what it was for.
-pub fn signed(app: &App, project: Option<&str>, chain: i64, tx: &str, log: i64, from: &str, value: &str, at: i64) {
-    let _ = app.db.run(|c| match project {
-        Some(p) => c.execute("INSERT INTO paid(chain,tx,log_index,project,payer,value,time) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chain,tx,log_index) DO UPDATE SET project=excluded.project", params![chain, tx, log, p, from, value, at]),
-        None => c.execute("DELETE FROM paid WHERE chain=? AND tx=? AND log_index=?", params![chain, tx, log]),
-    });
+#[allow(clippy::too_many_arguments)]
+pub fn signed(app: &App, root: &str, project: Option<&str>, chain: i64, tx: &str, log: i64, from: &str, value: &str, at: i64) {
+    let _ = app.db.run(|c| c.execute("INSERT INTO paid(chain,tx,log_index,project,root,payer,value,time,told) VALUES(?,?,?,?,?,?,?,?,1) ON CONFLICT(chain,tx,log_index) DO UPDATE SET project=excluded.project, root=excluded.root, told=1", params![chain, tx, log, project.unwrap_or(""), root, from, value, at]));
+}
+/// Payments nobody has put a name to some minutes after they came: the author hears of them once.
+fn unnamed(app: &App) {
+    let wait = if app.cfg.sample { 15 } else { 600 };
+    let v: Vec<(i64, String, i64, String, String, String, bool)> = app.db.run(|c| { let mut s = c.prepare("SELECT p.chain,p.tx,p.log_index,p.project,p.root,p.value,EXISTS(SELECT 1 FROM supports s WHERE s.chain=p.chain AND s.tx=p.tx AND s.log_index=p.log_index) FROM paid p WHERE p.told=0 AND p.time<? LIMIT 50")?; let r = s.query_map([now() - wait], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect(); r }).unwrap_or_default();
+    for (chain, tx, log, project, root, value, named) in v {
+        if app.db.run(|c| c.execute("UPDATE paid SET told=1 WHERE chain=? AND tx=? AND log_index=?", params![chain, tx, log])).is_err() || named { continue }
+        let p = load(app, &project);
+        for h in company::hears(app, p.as_ref().map(|p| p.root.as_str()).unwrap_or(&root), p.as_ref().map(|p| p.id.as_str())) { crate::accounts::notice(app, &h, "unsigned", json!({"value": value, "project": p.as_ref().map(|p| &p.id), "root": root})) }
+    }
 }
 /// For the author only: every payment to the project, and their sum.
-fn money(app: &App, id: &str) -> Api<Value> {
-    let v: Vec<Value> = app.db.run(|c| { let mut s = c.prepare("SELECT p.chain,p.tx,p.payer,p.value,p.time,coalesce((SELECT name FROM supports s WHERE s.chain=p.chain AND s.tx=p.tx AND s.log_index=p.log_index AND s.state<>'hidden'),(SELECT s.name FROM charges c JOIN supports s ON s.plan=c.sub AND s.state<>'hidden' WHERE c.tx=p.tx)),EXISTS(SELECT 1 FROM charges c WHERE c.tx=p.tx) FROM paid p WHERE p.project=? ORDER BY p.time DESC")?; let r = s.query_map([id], |r| Ok(json!({"chain": r.get::<_, i64>(0)?, "tx": r.get::<_, String>(1)?, "payer": r.get::<_, String>(2)?, "value": r.get::<_, String>(3)?, "at": r.get::<_, i64>(4)?, "name": r.get::<_, Option<String>>(5)?, "monthly": r.get::<_, bool>(6)?})))?.collect(); r })?;
+fn money(app: &App, id: &str) -> Api<Value> { book(app, "p.project=?", id) }
+/// The same for what was given to the author and to no project.
+pub fn money_of(app: &App, root: &str) -> Api<Value> { book(app, "p.project='' AND p.root=?", root) }
+fn book(app: &App, wh: &str, id: &str) -> Api<Value> {
+    let v: Vec<Value> = app.db.run(|c| { let mut s = c.prepare(&format!("SELECT p.chain,p.tx,p.payer,p.value,p.time,coalesce((SELECT name FROM supports s WHERE s.chain=p.chain AND s.tx=p.tx AND s.log_index=p.log_index AND s.state<>'hidden'),(SELECT s.name FROM charges c JOIN supports s ON s.plan=c.sub AND s.state<>'hidden' WHERE c.tx=p.tx)),EXISTS(SELECT 1 FROM charges c WHERE c.tx=p.tx) FROM paid p WHERE {wh} ORDER BY p.time DESC"))?; let r = s.query_map([id], |r| Ok(json!({"chain": r.get::<_, i64>(0)?, "tx": r.get::<_, String>(1)?, "payer": r.get::<_, String>(2)?, "value": r.get::<_, String>(3)?, "at": r.get::<_, i64>(4)?, "name": r.get::<_, Option<String>>(5)?, "monthly": r.get::<_, bool>(6)?})))?.collect(); r })?;
     let sum: u128 = v.iter().filter_map(|x| x["value"].as_str()?.parse::<u128>().ok()).sum();
     Ok(json!({"sum": sum.to_string(), "count": v.len(), "list": v.into_iter().take(200).collect::<Vec<_>>()}))
 }

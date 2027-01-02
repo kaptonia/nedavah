@@ -273,27 +273,34 @@ pub async fn lately(app: &Arc<App>, root: &str, age: i64, longest: i64) -> Resul
     match refresh(app, root).await { Ok(a) => Ok(a), Err(e) => kept(app, root).filter(|k| now() - k.1 <= longest).map(|k| k.0).ok_or(e) }
 }
 
+const BEHIND: u64 = 20;
 /// Watches the registries: when a key of an identity we know signs something, or a new key
 /// takes office, that identity is read again within seconds.
 pub async fn follow(app: Arc<App>, i: usize) {
     let c = &app.chains[i];
     let mut at: Option<u64> = None;
-    let mut again: BTreeMap<String, i64> = BTreeMap::new();
+    // The root to read again, when, and up to which block it has to be read.
+    let mut again: BTreeMap<String, (i64, u64)> = BTreeMap::new();
+    let mut done: BTreeMap<String, u64> = BTreeMap::new();
     loop {
         tokio::time::sleep(Duration::from_millis(c.cfg.poll_ms)).await;
         let Ok(head) = c.rpc.call_once("eth_blockNumber", json!([])).await else { continue };
         let Some(head) = head.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()) else { continue };
-        let from = at.map(|a| a + 1).unwrap_or(head);
-        if at.is_some_and(|a| head < a) { at = Some(head); continue }
-        if from <= head {
+        // The index of logs may be some blocks behind the node that says the head: the last ones are
+        // asked for again each time, and what was seen in them is not taken twice.
+        let from = at.map(|a| (a + 1).saturating_sub(BEHIND)).unwrap_or(head).min(head);
+        {
             match c.logs.logs(&c.rpc, &json!({"address": [c.cfg.registry, c.cfg.revocation, c.cfg.book]}), from, head).await {
-                Ok(ls) => {
+                Ok(mut ls) => {
                     at = Some(head);
+                    done.retain(|_, b| *b + 2 * BEHIND > head);
+                    ls.retain(|l| done.insert(format!("{} {}", l["transactionHash"].as_str().unwrap_or(""), l["logIndex"].as_str().unwrap_or("")), q(l, "blockNumber").unwrap_or(head)).is_none());
+                    let upto = ls.iter().filter_map(|l| q(l, "blockNumber")).max().unwrap_or(0);
                     let who: BTreeSet<String> = ls.iter().flat_map(|l| l["topics"].as_array().into_iter().flatten().skip(1).filter_map(Value::as_str)).map(addr).collect();
                     for k in &who {
                         let roots = app.db.run(|d| { let mut s = d.prepare("SELECT root FROM root_keys WHERE key=? UNION SELECT root FROM roots WHERE root=?")?; let r = s.query_map([k, k], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>(); r }).unwrap_or_default();
                         // A table is read up to a second before the head, so wait for that second to pass.
-                        for r in roots { again.insert(r, now() + 2); }
+                        for r in roots { let e = again.entry(r).or_default(); *e = (now() + 2, e.1.max(upto)); }
                     }
                     if !ls.is_empty() {
                         let mut hits = app.grants_hits.lock().unwrap();
@@ -304,10 +311,14 @@ pub async fn follow(app: Arc<App>, i: usize) {
                 Err(e) => tracing::debug!("chain {}: {e:#}", c.cfg.id),
             }
         }
-        let due: Vec<String> = again.iter().filter(|(_, t)| **t <= now()).map(|(r, _)| r.clone()).collect();
+        let due: Vec<String> = again.iter().filter(|(_, t)| t.0 <= now()).map(|(r, _)| r.clone()).collect();
         for r in due {
-            again.remove(&r);
-            if refresh(&app, &r).await.is_err() { again.insert(r.clone(), now() + 15); }
+            let upto = again.remove(&r).map(|x| x.1).unwrap_or(0);
+            // Nodes do not all stand at the same block: a reading that stops short of what was seen is made again.
+            match refresh(&app, &r).await {
+                Err(_) => { again.insert(r.clone(), (now() + 15, upto)); }
+                Ok(_) => { let moment: i64 = app.db.run(|d| d.query_row("SELECT coalesce(moment,0) FROM roots WHERE root=?", [&r], |x| x.get(0))).unwrap_or(0); if upto > 0 && time_of(&app, i, upto).await.is_ok_and(|t| t > moment) { again.insert(r.clone(), (now() + 3, upto)); } }
+            }
             crate::bindings::check_all(&app, &r, false).await;
         }
     }

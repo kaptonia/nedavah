@@ -5,7 +5,9 @@ import { live } from './live.js';
 import { said } from './bench.js';
 export const pic = sha => sha ? `/api/shop/images/${sha}.jpg` : null;
 export const price = i => i.priceTo ? `${i.price} – ${i.priceTo}` : i.price;
-export const cards = (root, items) => el('div', { class: 'goods' }, items.map(i => el('a', { class: 'gcard', href: `/a/${root}/shop/${i.id}` }, el('span', { class: 'gpic' }, icon('shop', 26), i.image && el('img', { src: pic(i.image), alt: '', loading: 'lazy' }), i.soldOut && el('em', { class: 'tag' }, S.shop.soldOut)), el('b', {}, i.title), el('span', { class: 'gsub' }, el('strong', {}, price(i) + ' USDC'), el('small', {}, S.shop.kinds[i.kind], i.stages > 1 && ' · ' + S.shop.stagesN(i.stages))))));
+/* 有几档运费的，标出的价钱里已经带着它 */
+export const posted = i => i.posted ?? [i, ...(i.parts || [])].some(p => +(p.freight?.postage || 0) > 0);
+export const cards = (root, items) => el('div', { class: 'goods' }, items.map(i => el('a', { class: 'gcard', href: `/a/${root}/shop/${i.id}` }, el('span', { class: 'gpic' }, icon('shop', 26), i.image && el('img', { src: pic(i.image), alt: '', loading: 'lazy' }), i.soldOut && el('em', { class: 'tag' }, S.shop.soldOut)), el('b', {}, i.title), el('span', { class: 'gsub' }, el('strong', {}, price(i) + ' USDC'), el('small', {}, posted(i) && S.shop.withPost + ' · ', S.shop.kinds[i.kind], i.stages > 1 && ' · ' + S.shop.stagesN(i.stages))))));
 let off = null;
 export async function front(host, a) {
   off?.(); const root = a.root, topic = live.topic('shop:' + root), stop = live.on('shop', d => { if (!host.isConnected) return off?.(); if (d.root === root || !d.root) draw(true); }); off = () => { topic(); stop(); off = null; };

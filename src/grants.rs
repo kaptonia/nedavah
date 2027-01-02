@@ -236,7 +236,7 @@ pub fn grant_json(app: &App, w: &str) -> Value {
     let (st, at) = now_state(app, w, &k);
     // An address of either side's goes by that side's name.
     let sides: Vec<(BTreeMap<String, Option<(String, String)>>, String)> = [Some(w), k.origin.as_deref()].into_iter().flatten().filter_map(|w| works::author_of(app, w)).filter_map(|r| Some((identity::ledgers(app, &r), identity::kept(app, &r)?.0.name?))).collect();
-    let name = |r: &str| identity::kept(app, r).and_then(|x| x.0.name).or_else(|| sides.iter().find(|s| s.0.contains_key(r)).map(|s| s.1.clone()));
+    let name = |r: &str| identity::kept(app, r).and_then(|x| x.0.name.clone().or_else(|| crate::works::author_json(app, r)["name"].as_str().map(str::to_string))).or_else(|| sides.iter().find(|s| s.0.contains_key(r)).map(|s| s.1.clone()));
     let until = k.hops.iter().filter_map(|h| h.to).min();
     // The next moment the clock alone changes the answer.
     let next = k.hops.iter().flat_map(|h| [h.from, h.to.map(|t| t + 1), h.to.map(|t| t - WEEK + 1)]).flatten().filter(|t| *t > now()).min();

@@ -24,7 +24,7 @@ impl Db {
         if c.prepare("SELECT 1 FROM pragma_table_info('receipts') WHERE name='account'")?.exists([])? { c.execute_batch("CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address)); INSERT OR IGNORE INTO purchases SELECT account,chain,order_address,at FROM receipts WHERE account IS NOT NULL; DROP TABLE receipts;")?; }
         c.execute_batch(SCHEMA)?;
         // What the site already keeps is brought along: a column added since then.
-        for (table, column, kind) in [("shops", "panel", "TEXT"), ("pictures", "let_go", "INTEGER")] {
+        for (table, column, kind) in [("shops", "panel", "TEXT"), ("pictures", "let_go", "INTEGER"), ("arbiters", "alone", "INTEGER"), ("arbiters", "quotes", "TEXT"), ("meant", "root", "TEXT NOT NULL DEFAULT ''"), ("paid", "root", "TEXT NOT NULL DEFAULT ''"), ("paid", "told", "INTEGER NOT NULL DEFAULT 1")] {
             if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"))?.exists([])? { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?; }
         }
         // A post once stood for one address; now for several.
@@ -146,8 +146,8 @@ CREATE TABLE IF NOT EXISTS acts(id TEXT PRIMARY KEY, company TEXT NOT NULL, kind
 CREATE INDEX IF NOT EXISTS acts_project ON acts(project);
 CREATE INDEX IF NOT EXISTS acts_state ON acts(state);
 -- What a page said a coming payment is for, and the payments that were for a project.
-CREATE TABLE IF NOT EXISTS meant(id TEXT PRIMARY KEY, project TEXT NOT NULL, chain INTEGER NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, payer TEXT, nots TEXT NOT NULL, next INTEGER NOT NULL, after INTEGER NOT NULL, until INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS paid(chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, project TEXT NOT NULL, payer TEXT NOT NULL, value TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(chain,tx,log_index));
+CREATE TABLE IF NOT EXISTS meant(id TEXT PRIMARY KEY, project TEXT NOT NULL, chain INTEGER NOT NULL, to_address TEXT NOT NULL, value TEXT NOT NULL, payer TEXT, nots TEXT NOT NULL, next INTEGER NOT NULL, after INTEGER NOT NULL, until INTEGER NOT NULL, root TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS paid(chain INTEGER NOT NULL, tx TEXT NOT NULL, log_index INTEGER NOT NULL, project TEXT NOT NULL, payer TEXT NOT NULL, value TEXT NOT NULL, time INTEGER NOT NULL, root TEXT NOT NULL DEFAULT '', told INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chain,tx,log_index));
 CREATE INDEX IF NOT EXISTS paid_project ON paid(project);
 -- Badges an author made, and who was given which.
 CREATE TABLE IF NOT EXISTS badges(id TEXT PRIMARY KEY, root TEXT NOT NULL, name TEXT NOT NULL, words TEXT NOT NULL, pic TEXT, glyph TEXT NOT NULL, tone INTEGER NOT NULL, at INTEGER NOT NULL, hidden TEXT);
@@ -178,7 +178,9 @@ CREATE TABLE IF NOT EXISTS shops(root TEXT PRIMARY KEY, open INTEGER NOT NULL, g
 -- Items this site has taken off its shelves; they stay on the chain.
 CREATE TABLE IF NOT EXISTS items_hidden(id TEXT PRIMARY KEY, rule TEXT NOT NULL);
 -- What judges and guilds say of themselves on the registry, as last read.
-CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(address,kind));
+CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, alone INTEGER, quotes TEXT, PRIMARY KEY(address,kind));
+-- Quotes judges and guilds have published, by their hash: a listing names the one it was made under.
+CREATE TABLE IF NOT EXISTS quotes(hash TEXT PRIMARY KEY, premium INTEGER NOT NULL, fee INTEGER NOT NULL, fixed TEXT NOT NULL, least TEXT NOT NULL, most TEXT NOT NULL, plain INTEGER NOT NULL);
 -- What a creator fills in the same way item after item; `main` is the default one of its kind.
 CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);

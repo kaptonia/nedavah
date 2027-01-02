@@ -8,9 +8,11 @@
    交回排好的 [{id, why}]。why 是写在作品下面的理由：一句话，或 [种类, 对象]。
    不看：支持的金额与人数、一件作品有多少人赞、停留时长、作者开没开店。没有付费的位置。 */
 export function rank(works, at) {
+  /* 「不看视频」这样的，按作品的形式认 */
+  const FORMS = { video: '视频 长视频 video videos', short: '视频 短视频 video videos short shorts', article: '文章 长文 article articles essay essays', track: '音乐 歌曲 music song songs', repo: '代码 开源 仓库 code repo repos', artwork: '插画 绘画 illustration illustrations artwork artworks' };
   const DAY = 86400, { now, day, dice, size, rule } = at, by = w => w.root || w.platform + ':' + (w.handle || w.id);
   const roll = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
-  const hidden = new Set(at.not), opened = new Set(at.seen.map(s => s[0])), says = w => [w.title, w.line || '', (w.topics || []).join(' ')].join(' ').toLowerCase(), hay = w => says(w) + ' ' + [w.authorName || '', w.handle || ''].join(' ').toLowerCase();
+  const hidden = new Set(at.not), opened = new Set(at.seen.map(s => s[0])), says = w => [w.title, w.line || '', (w.topics || []).join(' ')].join(' ').toLowerCase(), hay = w => says(w) + ' ' + [w.authorName || '', w.handle || '', FORMS[w.kind] || ''].join(' ').toLowerCase();
   const pool = works.filter(w => !hidden.has(w.id) && !rule.no.some(x => fits(x, hay(w)))), age = w => Math.max(0, now - (w.published || w.added)) / DAY;
 
   /* 一、订阅的：每位作者、每个项目每天都有一件，没看过的先来，新的先来；都看过了，就轮一件旧的 */

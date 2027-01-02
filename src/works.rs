@@ -39,6 +39,8 @@ pub async fn open(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Jso
     if let (Some(r), None) = (root, find_link(&q.text)) { return if bindings::joined(&app, &r) { Ok(Json(json!({"author": r}))) } else { Err(none()) } }
     let u = find_link(&q.text).ok_or_else(|| err::coded(400, "E_NOT_LINK"))?;
     if u.host_str() == url::Url::parse(&app.cfg.origin).ok().and_then(|o| o.host_str().map(str::to_string)).as_deref() { return Err(err::coded(400, "E_OWN")) }
+    // X shows nobody's page to a site; the name in the address is enough to find who verified it.
+    if let Some(resolve::Target::XProfile(h)) = resolve::target(&u) { return bindings::verified(&app, "x", Some(&h.to_lowercase()), None).map(|b| Json(json!({"author": b.root}))).ok_or_else(none) }
     let here = |id: String| if title(&app, &id).is_some() { Some(Json(json!({"work": id}))) } else { None };
     if let Some(x) = here(work_id(u.as_str())) { return Ok(x) }
     match app.resolver.find(&u).await {
@@ -46,7 +48,6 @@ pub async fn open(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Jso
         Ok(Found::Profile(p)) => bindings::verified(&app, p.platform, Some(&p.handle), p.stable_id.as_deref()).map(|b| Json(json!({"author": b.root}))).ok_or_else(none),
         Err(Miss::NotALink) => Err(err::coded(400, "E_NOT_LINK")),
         Err(Miss::Gone) => Err(err::coded(404, "E_GONE")),
-        Err(Miss::Unread(_)) if matches!(resolve::target(&u), Some(resolve::Target::XProfile(_))) => Err(none()),
         Err(Miss::Unread(_)) => Err(err::unread("platform")),
     }
 }
@@ -296,10 +297,12 @@ pub async fn authors(State(app): S, h: HeaderMap) -> Api<Response> {
         let b = bindings::of_root(&app, r);
         let ok: Vec<&Binding> = b.iter().filter(|x| x.state == "ok").collect();
         let backs: Vec<String> = a.here.iter().flat_map(|x| crate::support::roots_of(&app, x)).collect();
-        Some(json!({"root": r, "name": a.name.clone().or_else(|| ok.first().and_then(|x| x.display.clone())), "avatar": face(&app, &a, &b), "accounts": ok.iter().map(|x| json!({"platform": x.platform, "handle": x.handle, "display": x.display})).collect::<Vec<_>>(), "backs": backs, "supporters": crate::support::names(&app, r), "wears": a.here.iter().find_map(|x| crate::badges::worn(&app, x)), "bio": a.here.first().and_then(|x| bio(&app, x))}))
+        Some(json!({"root": r, "name": a.name.clone().or_else(|| own_name(&app, &a)).or_else(|| ok.first().and_then(|x| x.display.clone())), "avatar": face(&app, &a, &b), "accounts": ok.iter().map(|x| json!({"platform": x.platform, "handle": x.handle, "display": x.display})).collect::<Vec<_>>(), "backs": backs, "supporters": crate::support::names(&app, r), "also": a.here.iter().map(|x| card(&app, x)).flat_map(|c| [c["handle"].as_str().map(|h| format!("@{h}")), c["name"].as_str().map(str::to_string)]).flatten().collect::<Vec<_>>(), "wears": a.here.iter().find_map(|x| crate::badges::worn(&app, x)), "bio": a.here.first().and_then(|x| bio(&app, x))}))
     }).collect();
     Ok(tagged(&h, json!({"authors": v})))
 }
+/// The name the author's account has here.
+fn own_name(app: &App, a: &identity::Author) -> Option<String> { a.here.iter().find_map(|h| card(app, h)["name"].as_str().map(str::to_string)) }
 pub fn bio(app: &App, a: &str) -> Option<String> { app.db.run(|c| c.query_row("SELECT bio FROM accounts WHERE address=?", [a], |r| r.get::<_, String>(0)).optional()).ok().flatten().filter(|b| !b.is_empty()) }
 fn face(app: &App, a: &identity::Author, b: &[Binding]) -> Option<String> {
     a.here.iter().find_map(|h| app.db.run(|c| c.query_row("SELECT avatar FROM accounts WHERE address=? AND avatar IS NOT NULL", [h], |r| r.get::<_, String>(0)).optional()).ok().flatten()).map(|s| format!("/avatars/{s}.jpg")).or_else(|| b.iter().filter(|x| x.state == "ok").find_map(|x| x.avatar.clone()))
@@ -313,7 +316,7 @@ pub fn author_json(app: &App, root: &str) -> Value {
     let b = bindings::of_root(app, root);
     let accounts: Vec<Value> = b.iter().map(|x| { let mut v = bindings::public(x); if let Some(s) = a.accounts.iter().find(|s| s.platform == x.platform && s.handle == x.handle) { v["since"] = json!(s.since); v["written"] = json!(s.written); } v }).collect();
     let here: Vec<Value> = a.here.iter().map(|x| card(app, x)).filter(|c| c.get("handle").is_some()).collect();
-    json!({"root": root, "name": a.name.clone().or_else(|| b.iter().find(|x| x.state == "ok").and_then(|x| x.display.clone())), "named": a.name.is_some(), "since": a.since, "payout": a.payout, "accounts": accounts, "verified": b.iter().any(|x| x.state == "ok"), "here": here, "avatar": face(app, &a, &b),
+    json!({"root": root, "name": a.name.clone().or_else(|| own_name(app, &a)).or_else(|| b.iter().find(|x| x.state == "ok").and_then(|x| x.display.clone())), "named": a.name.is_some(), "since": a.since, "payout": a.payout, "accounts": accounts, "verified": b.iter().any(|x| x.state == "ok"), "here": here, "avatar": face(app, &a, &b),
         "bio": a.here.first().and_then(|x| bio(app, x)), "wears": a.here.iter().find_map(|x| crate::badges::worn(app, x)), "moved": a.moved, "readAt": at, "error": e.is_some(), "enough": crate::support::is_enough(app, root), "shop": crate::shop::is_open(app, root), "price": crate::monthly::price(app, root), "at": crate::company::beside(app, root)})
 }
 pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
@@ -332,7 +335,9 @@ pub async fn author(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -
     v["badges"] = json!(crate::badges::of_root(&app, &root));
     v["backs"] = json!(a.here.iter().flat_map(|x| crate::backers::by_account(&app, x, false)).collect::<Vec<_>>());
     v["rooms"] = json!(crate::chat::rooms_of(&app, &root));
-    v["mine"] = json!(me.as_ref().is_some_and(|m| a.here.contains(m)));
+    v["mine"] = json!(own);
+    if own && crate::shop::kept_by(&app, &root) { v["shop"] = json!(true) }
+    if own { v["money"] = crate::projects::money_of(&app, &root)? }
     v["shelved"] = json!(me.as_ref().is_some_and(|m| accounts::shelved(&app, m, &root)));
     Ok(Json(v))
 }
@@ -396,7 +401,7 @@ pub fn preview(app: &App, path: &str, zh: bool) -> Preview {
         return say(p.title.clone(), identity::kept(app, &p.root).and_then(|a| a.0.name), of("p").or(cover));
     }
     // Somebody's page, whichever part of it: their own card.
-    if let Some((r, (a, _, _))) = path.strip_prefix("a/").and_then(|p| p.split('/').next()).filter(|r| bindings::joined(app, r)).and_then(|r| Some((r, identity::kept(app, r)?))) { if let Some(n) = a.name { return say(n, None, crate::card::address(app, &format!("a-{r}"))) } }
+    if let Some((r, (a, _, _))) = path.strip_prefix("a/").and_then(|p| p.split('/').next()).filter(|r| bindings::joined(app, r)).and_then(|r| Some((r, identity::kept(app, r)?))) { if let Some(n) = author_json(app, r)["name"].as_str().map(str::to_string).or(a.name) { return say(n, None, crate::card::address(app, &format!("a-{r}"))) } }
     if let Some(h) = path.strip_prefix('@') {
         if let Some(a) = accounts::find(app, h) {
             let c = card(app, &a);

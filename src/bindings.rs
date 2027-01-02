@@ -70,7 +70,7 @@ fn judge(app: &App, a: &Author, p: &Profile) -> Option<Binding> {
     if was != state {
         app.bus.say(format!("author:{}", a.root), "author", json!({"root": a.root}));
         tell_works(app, &a.root);
-        if was == "ok" { for h in &a.here { crate::accounts::notice(app, h, "binding-lost", json!({"platform": p.platform, "handle": said.handle, "state": state})) } }
+        if was == "ok" { for h in &a.here { crate::accounts::notice(app, h, "binding-lost", json!({"platform": p.platform, "handle": said.handle, "state": state, "left": of_root(app, &a.root).iter().filter(|b| b.state == "ok").count()})) } }
     }
     one(app, &a.root, p.platform, &said.handle)
 }
@@ -103,17 +103,23 @@ pub async fn check(app: &Arc<App>, a: &Author, b: &Binding) -> Option<Binding> {
             // The page answered under another name: the account moved on.
             if let Some(n) = judge(app, a, &p) { return Some(n) }
             let _ = app.db.run(|c| c.execute("UPDATE bindings SET state='moved', checked_at=?, unread_at=NULL WHERE root=? AND platform=? AND handle=?", params![now(), a.root, b.platform, b.handle]));
-            if b.state == "ok" { app.bus.say(format!("author:{}", a.root), "author", json!({"root": a.root})); tell_works(app, &a.root) }
+            if b.state == "ok" { lost(app, a, b, "moved") }
         }
         // Gone once may be a hiccup; gone again after a while is gone.
         Err(Miss::Gone) if b.unread.is_some_and(|t| now() - t > 300) => {
             let _ = app.db.run(|c| c.execute("UPDATE bindings SET state='gone', checked_at=?, unread_at=NULL WHERE root=? AND platform=? AND handle=?", params![now(), a.root, b.platform, b.handle]));
-            app.bus.say(format!("author:{}", a.root), "author", json!({"root": a.root}));
-            tell_works(app, &a.root);
+            if b.state == "ok" { lost(app, a, b, "gone") }
         }
         Err(_) => { let _ = app.db.run(|c| c.execute("UPDATE bindings SET unread_at=coalesce(unread_at,?) WHERE root=? AND platform=? AND handle=?", params![now(), a.root, b.platform, b.handle])); }
     }
     one(app, &a.root, &b.platform, &b.handle)
+}
+/// A verified account that is none any more: every page of the author hears, and the author with the reason.
+fn lost(app: &App, a: &Author, b: &Binding, state: &str) {
+    app.bus.say(format!("author:{}", a.root), "author", json!({"root": a.root}));
+    tell_works(app, &a.root);
+    let left = of_root(app, &a.root).iter().filter(|x| x.state == "ok").count();
+    for h in &a.here { crate::accounts::notice(app, h, "binding-lost", json!({"platform": b.platform, "handle": b.handle, "state": state, "left": left})) }
 }
 pub async fn check_all(app: &Arc<App>, root: &str, force: bool) {
     let Some((a, _, _)) = identity::kept(app, root) else { return };

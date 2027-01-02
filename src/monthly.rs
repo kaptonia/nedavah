@@ -68,7 +68,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Sub> { Ok(Sub { id: r.get(0)?, cha
 fn get(app: &App, wh: &str, p: impl rusqlite::Params) -> Vec<Sub> { app.db.run(|c| { let mut s = c.prepare(&format!("SELECT {COLS} FROM subs WHERE {wh}"))?; let r = s.query_map(p, row)?.collect(); r }).unwrap_or_default() }
 fn told(app: &App, s: &Sub) { app.bus.me(&s.account, "sub", json!({"id": s.id, "root": s.root})); for r in [Some(&s.root), s.company.as_ref()].into_iter().flatten() { app.bus.say(format!("author:{r}"), "author", json!({"root": r})) } }
 fn put(app: &App, s: &Sub, state: &str, reason: Option<&str>) { let _ = app.db.run(|c| c.execute("UPDATE subs SET state=?, reason=? WHERE id=?", params![state, reason, s.id])); told(app, s) }
-fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "name": s.project.as_deref().and_then(|p| projects::title(app, p)).or_else(|| company::title(app, &s.root)).or_else(|| identity::kept(app, &s.root).and_then(|a| a.0.name)), "state": what, "amount": s.amount})) }
+fn say(app: &App, s: &Sub, what: &str) { notice(app, &s.account, "sub", json!({"root": s.root, "project": s.project, "name": s.project.as_deref().and_then(|p| projects::load(app, p)).map(|p| p.title).or_else(|| company::title(app, &s.root)).or_else(|| identity::kept(app, &s.root).and_then(|a| a.0.name)), "state": what, "amount": s.amount})) }
 /// A project that is done takes no more, as far as this site goes. The author can end the plans
 /// on the chain in one go, a company by its proposal; until then each reader is told how to.
 pub fn closed_for(app: &App, wh: &str, k: &str, why: &str) { for s in get(app, &format!("{wh} AND state='active'"), [k]) { put(app, &s, "stopped", Some(why)); say(app, &s, why) } }
@@ -146,7 +146,7 @@ pub async fn begin(State(app): S, Me(a): Me, Json(q): Json<Begin>) -> Api<Json<V
     let salt = format!("0x{}", hex_encode(&random::<32>()?));
     let id = name_of(&payer, &salt);
     let work = q.work.filter(|_| q.project.is_none()).filter(|w| works::author_of(&app, w).as_deref() == Some(&root));
-    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,months,seen,project,company,said_month) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?,?,?)", params![id, q.chain as i64, root, payer, to, asked, a, work, clean(&q.name, 30), clean(&q.words, 140), now(), q.months, support::seen(q.quiet), q.project, payee.company, if clean(&q.words, 140).is_empty() { 0 } else { month_of(now()) }]))?;
+    app.db.run(|d| d.execute("INSERT INTO subs(id,chain,root,payer,to_address,amount,account,work,name,words,state,began,months,seen,project,company,said_month) VALUES(?,?,?,?,?,?,?,?,?,?,'opening',?,?,?,?,?,?)", params![id, q.chain as i64, root, payer, to, asked, a, work, clean(&q.name, 30), clean(&q.words, 140), now(), q.months, support::seen(q.quiet), q.project, payee.company, /* what is said on subscribing is not yet a change */ 0]))?;
     Ok(Json(json!({"id": id, "salt": salt, "to": checksum(&to), "amount": asked, "months": q.months})))
 }
 fn own(app: &App, a: &str, id: &str) -> Api<Sub> { get(app, "id=? AND account=?", [id, a]).into_iter().next().ok_or_else(|| err::missing("subscription")) }
@@ -317,13 +317,13 @@ fn owed(app: &App, l: Vec<Sub>, to: Option<&String>, enough: bool, names: bool) 
     let sum = |s: &Sub| s.amount.parse::<u128>().unwrap_or(0);
     for s in l {
         let e = v.entry(s.chain).or_insert_with(|| json!({"now": [], "short": [], "still": []}));
-        let one = json!({"id": s.id, "name": (names && !s.name.is_empty()).then_some(&s.name), "amount": s.amount, "project": s.project.as_deref().and_then(|p| projects::title(app, p)), "reason": s.reason});
+        let one = json!({"id": s.id, "name": (names && !s.name.is_empty()).then_some(&s.name), "amount": s.amount, "project": s.project.as_deref().and_then(|p| projects::load(app, p)).map(|p| p.title), "reason": s.reason});
         let mut add = |k: &str| if let Some(l) = e[k].as_array_mut() { l.push(one.clone()) };
         if s.last == m { let x = had.entry(s.chain).or_default(); x.0 += 1; x.1 += sum(&s) }
         if s.state == "stopped" && s.reason.as_deref() == Some("closed") { add("still"); continue }
         if s.state != "active" || Some(&s.to) != to { continue }
         let Some(t) = due(&s) else { continue };
-        if t > now() { if s.last < m { let x = later.entry((s.chain, t.div_euclid(86400) + 1)).or_default(); x.0 += 1; x.1 += sum(&s) } }
+        if t > now() { let x = later.entry((s.chain, t.div_euclid(86400) + i64::from(t.rem_euclid(86400) > 0))).or_default(); x.0 += 1; x.1 += sum(&s) }
         // Enough is about the author; a project is closed on its own.
         else if s.project.is_none() && enough { }
         else if s.missed == m { add("short") } else { add("now") }
@@ -362,7 +362,7 @@ pub async fn reword(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): J
 // ---------- the reader's own list
 
 pub async fn mine(State(app): S, Me(a): Me) -> Api<Json<Value>> {
-    let v: Vec<Value> = get(&app, "account=? AND state<>'failed' AND (state<>'opening' OR tx<>'') ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a]).iter().map(|s| json!({"id": s.id, "words": s.words, "named": named(&app, s), "said": s.said == month_of(now()), "chain": s.chain, "root": s.root, "name": company::title(&app, &s.root).or_else(|| identity::kept(&app, &s.root).and_then(|x| x.0.name)), "company": s.company.as_deref().map(|c| company::brief(&app, c)), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "alive": alive(s), "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p))})).collect();
+    let v: Vec<Value> = get(&app, "account=? AND state<>'failed' AND (state<>'opening' OR tx<>'') ORDER BY state IN ('active','opening') DESC, began DESC LIMIT 200", params![a]).iter().map(|s| json!({"id": s.id, "words": s.words, "named": named(&app, s), "said": s.said == month_of(now()), "chain": s.chain, "root": s.root, "name": company::title(&app, &s.root).or_else(|| identity::kept(&app, &s.root).and_then(|x| x.0.name)), "company": s.company.as_deref().map(|c| company::brief(&app, c)), "author": works::face_of(&app, &s.root), "amount": s.amount, "payer": s.payer, "state": s.state, "alive": alive(s), "reason": s.reason, "began": s.began, "next": if s.state == "active" { due(s) } else { None }, "enough": s.state == "active" && s.project.is_none() && s.last < month_of(now()) && support::is_enough(&app, &s.root), "tx": s.tx, "project": s.project.as_deref().and_then(|p| projects::brief_of(&app, p).or_else(|| projects::load(&app, p).map(|p| json!({"id": p.id, "title": p.title, "open": false, "gone": true}))))})).collect();
     Ok(Json(json!({"subs": v})))
 }
 /// Ends it here at once: this site no longer offers it to the author. The plan itself ends on the
