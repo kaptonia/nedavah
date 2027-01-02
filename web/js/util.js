@@ -17,12 +17,13 @@ export const put = (host, ...kids) => { host.replaceChildren(...flat(kids)); ret
 /* ---------- 换画面：前后一样的地方不动，变了的地方淡过去 */
 export const wait = ms => new Promise(r => setTimeout(r, ms)), calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') || { matches: false };
 /* 新的当场就位、当场按得到；旧的浮在上面淡掉，按不到。place：换好之后滚到哪里 */
-export function swap(old, next, place) {
+export function swap(old, next, place, way) {
   if (!old || calm.matches || document.hidden || !old.childNodes.length) { old?.remove(); next.classList.remove('soon'); place?.(); return; }
   const b = old.getBoundingClientRect(), pad = getComputedStyle(old).padding, stuck = [...old.querySelectorAll('.side,.gside,.subcard,.cside,.cmain')].map(e => [e, e.getBoundingClientRect().top]);
   old.inert = true; old.classList.add('gone'); Object.assign(old.style, { position: 'fixed', top: b.top + 'px', left: b.left + 'px', width: b.width + 'px', height: b.height + 'px', padding: pad }); next.after(old); next.classList.remove('soon'); place?.();
   /* 跟着滚动停住的几块，浮起来之后仍在原处 */ for (const [e, y] of stuck) { const d = y - e.getBoundingClientRect().top; if (Math.abs(d) > 1) e.style.transform = `translateY(${d}px)`; }
-  setTimeout(() => old.remove(), 200);
+  if (way) { old.classList.add('go-' + way); next.classList.add('come-' + way); setTimeout(() => next.classList.remove('come-' + way), 300); }
+  setTimeout(() => old.remove(), way ? 280 : 200);
 }
 /* 头一屏的图也等一等，至多这么久 */
 export const seen = (box, ms = 200) => Promise.race([wait(ms), Promise.all([...box.querySelectorAll('img')].slice(0, 16).filter(i => !i.complete && i.getBoundingClientRect().top < innerHeight).map(i => new Promise(r => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); })))]);
@@ -71,11 +72,13 @@ let tt; export function toast(t, ms = 2600) { $('.toast')?.remove(); const e = e
 /* 开着弹层时，下面的整页按不到、也走不进去 */
 const open = [], hush = () => { const a = $('#app'); if (a) a.inert = open.length > 0; open.forEach((s, i) => { s.mask.inert = i < open.length - 1; }); };
 /* foot：左边是取消一类，右边是主键 */
-export function sheet({ title, body, foot, wide, onclose, plain }) {
+const APPED = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+export function sheet({ title, body, foot, wide, onclose, plain, full }) {
+  full &&= APPED;
   const last = document.activeElement, box = el('div', { class: 'sheet' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': typeof title === 'string' ? title : undefined, tabindex: '-1' });
   const mask = el('div', { class: 'mask' }, box); let shut = false;
   const s = { box, mask, close() { if (shut) return; shut = true; open.splice(open.indexOf(s), 1); mask.inert = true; hush(); mask.classList.remove('on'); setTimeout(() => mask.remove(), 220); if (!open.length) document.documentElement.classList.remove('held'); onclose?.(); last?.focus?.(); },
-    draw(n) { if (n.title !== undefined) title = n.title; put(box, el('header', {}, el('h2', {}, title), el('button', { class: 'iconbtn', type: 'button', 'aria-label': S.close, onclick: () => s.close() }, icon('x'))), el('div', { class: 'sbody' }, n.body), n.foot && el('footer', {}, el('div', { class: 'fl' }, n.foot[0]), el('div', { class: 'fr' }, n.foot[1]))); box.querySelector('.sbody').scrollTop = 0; return s; } };
+    draw(n) { if (n.title !== undefined) title = n.title; put(box, el('header', {}, el('h2', {}, title), el('button', { class: 'iconbtn', type: 'button', 'aria-label': S.close, onclick: () => s.close() }, icon('x'))), el('div', { class: 'sbody' }, n.body), n.foot && el('footer', {}, el('div', { class: 'fl' }, n.foot[0]), el('div', { class: 'fr' }, n.foot[1]))); box.querySelector('.sbody').scrollTop = 0; /* 应用里：要填写的占一整屏，只是选一选的才从屏底上来 */ if (full || APPED && [...box.querySelectorAll('.inp,.ta,[data-n]')].some(x => !x.closest('details'))) box.classList.add('full'); return s; } };
   mask.addEventListener('pointerdown', e => { if (e.target === mask && !plain) s.close(); });
   s.draw({ body, foot }); document.body.append(mask); document.documentElement.classList.add('held'); open.push(s); hush(); requestAnimationFrame(() => { mask.classList.add('on'); (box.querySelector('[autofocus]') || box).focus({ preventScroll: true }); });
   return s;

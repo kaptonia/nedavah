@@ -2,6 +2,8 @@
 import { el, sheet, btn, S, toast } from './util.js';
 let offer = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); offer = e; }); addEventListener('appinstalled', () => { offer = null; });
 export const standing = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+/* 从桌面图标打开的：照应用的版式画 */
+export const APP = standing(); if (APP) document.documentElement.classList.add('app');
 const where = () => {
   const u = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1;
   if (/MicroMessenger|QQ\/|Weibo|FBA[NV]|Instagram|Line\//.test(u)) return 'none'; if (ios) return 'ios'; if (/Android/.test(u)) return 'android';

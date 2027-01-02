@@ -2,7 +2,7 @@ import { renew, el, put, api, icon, btn, S, toast, why, sheet, act, errLine, fie
 import { me, openLogin, onMe } from './session.js';
 import { live } from './live.js';
 import { go, title } from './main.js';
-import * as rank from './rank.js';
+import * as rank from './rank.js'; import { APP } from './install.js';
 let dir = null, at = 0;
 export async function directory(force) { if (dir && !force && Date.now() - at < 60000) return dir; const [w, a, p] = await Promise.all([api('/works'), api('/authors'), api('/projects')]); at = Date.now(); return dir = { works: w.works, authors: a.authors, projects: p.projects }; }
 export const mine = async () => me.v ? api('/me/lists') : { saves: [], likes: [], supports: [], subs: [], authors: [] };
@@ -91,6 +91,6 @@ export default async function (page) {
   title(''); const t = el('textarea', { rows: 1, placeholder: S.home.ask, 'aria-label': S.home.ask, enterkeyhint: 'go', autocomplete: 'off', spellcheck: 'false' }), fire = () => { const v = t.value.trim(); if (!v) return t.focus(); query = ''; open(v); };
   const size = () => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; }; t.addEventListener('input', () => { size(); if (query && !t.value.trim()) { query = ''; draw(); } }); t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); fire(); } }); t.addEventListener('paste', () => setTimeout(() => { if (/https?:\/\/\S+/.test(t.value) && t.value.trim().split(/\s+/).length < 12) fire(); }));
   bar = el('div', { class: 'homebar' }); box = el('section', { class: 'today' }); if (query) { t.value = query; }
-  put(page, el('div', { class: 'wrap col' }, el('section', { class: 'hero' }, el('h1', {}, el('span', {}, S.home.h1), el('span', {}, S.home.h2)), el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); fire(); } }, t, el('button', { class: 'btn primary', 'aria-label': S.home.go }, icon('go', 20, 2.2)))), bar, box));
+  put(page, el('div', { class: 'wrap col' }, el('section', { class: 'hero' }, el('h1', {}, el('span', {}, S.home.h1), el('span', {}, S.home.h2)), el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); fire(); } }, APP && icon('search', 20), t, el('button', { class: 'btn primary', 'aria-label': S.home.go }, icon('go', 20, 2.2)))), bar, box));
   await draw(); const o = onMe(draw); return () => { o(); off.forEach(f => f()); off = []; };
 }
