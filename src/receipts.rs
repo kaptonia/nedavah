@@ -74,7 +74,7 @@ pub async fn held(app: &App, chain: u64, at: &str, amount: &str) -> Result<Held>
 }
 
 #[derive(Deserialize)]
-pub struct Hand { receipt: String, /** From `buying`: who set out to pay. */ r#for: Option<String> }
+pub struct Hand { receipt: String, /** From `buying`: who set out to pay. */ r#for: Option<String>, /** Where Eravon's web client was told to go back to; the same word stands in it. */ back: Option<String> }
 /// Each order's address and how it stands. `told`: the seller has it. `unpaid`: the price is not
 /// there yet, and with `kept` the seller is told when it is. `opened`: the receipt is not needed
 /// any more. `refunded`: never opened, and the money is back. `late`: the time to open has passed
@@ -83,7 +83,8 @@ pub async fn hand_in(State(app): S, Maybe(me): Maybe, Extension(Visitor(ip)): Ex
     limit(&app, &ip, "receipt", 12)?;
     let all = Some(q.receipt.trim()).filter(|t| t.len() <= 32 * 1024).and_then(form::read).ok_or_else(|| err::coded(400, "E_RECEIPT"))?;
     // The Eravon app comes back in whatever browser the system opens, where nobody may be signed in.
-    let set_out = q.r#for.as_deref().and_then(|f| app.db.run(|c| c.query_row("SELECT account FROM buying WHERE token=? AND at>?", params![f, now() - BUYING], |r| r.get::<_, String>(0)).optional()).ok().flatten());
+    let word = q.r#for.or_else(|| url::Url::parse(q.back.as_deref()?).ok()?.query_pairs().find(|(k, _)| k == "for").map(|(_, v)| v.into_owned()));
+    let set_out = word.as_deref().and_then(|f| app.db.run(|c| c.query_row("SELECT account FROM buying WHERE token=? AND at>?", params![f, now() - BUYING], |r| r.get::<_, String>(0)).optional()).ok().flatten());
     let me = set_out.or(me);
     let mut out = vec![];
     for r in &all {
@@ -162,6 +163,12 @@ fn tell(app: &App, chain: i64, seller: &str, terms: &str, at: &str) {
     }
 }
 
+/// The accounts this purchase is kept under hear that the money is there.
+fn bought(app: &App, chain: i64, terms: &str, at: &str) {
+    let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT account FROM purchases WHERE chain=? AND order_address=?")?; let r = s.query_map(params![chain, at], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+    for a in v { app.bus.me(&a, "paid", json!({"chain": chain, "order": at, "terms": terms})) }
+}
+
 /// How many of each listing are paid and may still be opened: chain and terms.
 pub fn spoken(app: &App) -> HashMap<(u64, String), u64> {
     let v: Vec<(i64, String, String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT chain,order_address,terms,seller FROM receipts WHERE paid_at IS NOT NULL AND open_by>?")?; let r = s.query_map([now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect(); r }).unwrap_or_default();
@@ -175,15 +182,15 @@ pub fn waiting(app: &App, sellers: &[String], open: &std::collections::BTreeSet<
     let mut out = vec![];
     for s in sellers {
         let v: Vec<(i64, String, String, Vec<u8>, Vec<u8>, i64, i64, String)> = app.db.run(|c| { let mut q = c.prepare("SELECT chain,order_address,terms,box,nonce,paid_at,open_by,amount FROM receipts WHERE seller=? AND paid_at IS NOT NULL AND open_by>? ORDER BY paid_at LIMIT 200")?; let r = q.query_map(params![s, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect(); r }).unwrap_or_default();
-        for (chain, at, terms, b, n, t, by, amount) in v { if open.contains(&at) { continue } if let Ok(x) = app.shop.seal.open(s, &n, &b) { out.push(json!({"chain": chain, "order": at, "title": title_of(app, &terms), "at": t, "openBy": by, "price": num::price(&amount, consts::DECIMALS), "buyer": form::read(&String::from_utf8_lossy(&x)).and_then(|l| l.into_iter().find(|r| r.terms_hash == terms).map(|r| r.buyer_key)), "down": app.shop.taken_down(chain as u64, s, &terms), "receipt": String::from_utf8_lossy(&x)})) } }
+        for (chain, at, terms, b, n, t, by, amount) in v { if open.contains(&at) { continue } if let Ok(x) = app.shop.seal.open(s, &n, &b) { out.push(json!({"chain": chain, "order": at, "terms": terms, "title": title_of(app, &terms), "at": t, "openBy": by, "price": num::price(&amount, consts::DECIMALS), "buyer": form::read(&String::from_utf8_lossy(&x)).and_then(|l| l.into_iter().find(|r| r.terms_hash == terms).map(|r| r.buyer_key)), "down": app.shop.taken_down(chain as u64, s, &terms), "receipt": String::from_utf8_lossy(&x)})) } }
     }
     out
 }
 
 /// What is known of an order that is not open: its listing, its seller, the price, until when it may open.
-pub struct Kept { pub terms: String, pub seller: String, pub amount: String, pub open_by: i64 }
+pub struct Kept { pub terms: String, pub seller: String, pub amount: String, pub open_by: i64, pub at: i64, pub paid: bool }
 pub fn kept(app: &App, chain: u64, at: &str) -> rusqlite::Result<Option<Kept>> {
-    app.db.run(|c| c.query_row("SELECT terms,seller,amount,open_by FROM receipts WHERE chain=? AND order_address=?", params![chain as i64, at], |r| Ok(Kept { terms: r.get(0)?, seller: r.get(1)?, amount: r.get(2)?, open_by: r.get(3)? })).optional())
+    app.db.run(|c| c.query_row("SELECT terms,seller,amount,open_by,at,paid_at IS NOT NULL FROM receipts WHERE chain=? AND order_address=?", params![chain as i64, at], |r| Ok(Kept { terms: r.get(0)?, seller: r.get(1)?, amount: r.get(2)?, open_by: r.get(3)?, at: r.get(4)?, paid: r.get(5)? })).optional())
 }
 /// The order paid for under these terms and not open yet.
 pub fn paid_for(app: &App, terms: &str) -> Option<(i64, String)> {
@@ -263,7 +270,7 @@ async fn sweep(app: &Arc<App>) -> Result<()> {
             Ok(Held::Back) => { drop()?; stir(app, &seller); }
             // Not before the site has the order itself: a price for one buyer is payable again when neither says it is paid.
             Ok(Held::Opened) => if app.shop.opened(chain as u64, &at) { drop()?; },
-            Ok(Held::Paid) => if !paid && app.db.run(|c| c.execute("UPDATE receipts SET paid_at=?3 WHERE chain=?1 AND order_address=?2 AND paid_at IS NULL", params![chain, at, t]))? == 1 { tell(app, chain, &seller, &terms, &at); app.bus.say("shop:all", "shop", json!({})); },
+            Ok(Held::Paid) => if !paid && app.db.run(|c| c.execute("UPDATE receipts SET paid_at=?3 WHERE chain=?1 AND order_address=?2 AND paid_at IS NULL", params![chain, at, t]))? == 1 { tell(app, chain, &seller, &terms, &at); bought(app, chain, &terms, &at); app.bus.say("shop:all", "shop", json!({})); },
             Ok(Held::Short(_)) if paid => if t - since >= FRESH { app.db.run(|c| c.execute("UPDATE receipts SET paid_at=NULL, looked_at=?3 WHERE chain=?1 AND order_address=?2", params![chain, at, t]))?; },
             Ok(Held::Short(_)) => { app.db.run(|c| c.execute("UPDATE receipts SET looked_at=?3 WHERE chain=?1 AND order_address=?2", params![chain, at, t]))?; }
             Err(e) => tracing::debug!(chain, "reading a paid order: {e:#}"),

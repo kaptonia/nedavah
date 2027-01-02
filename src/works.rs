@@ -57,7 +57,7 @@ pub async fn open(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Jso
 pub async fn whose(State(app): S, Me(a): Me, Json(q): Json<Post>) -> Api<Json<Value>> {
     limit(&app, &a, "whose", 20)?;
     let u = find_link(&q.url).ok_or_else(|| err::coded(400, "E_NOT_LINK"))?;
-    match app.resolver.find(&u).await { Ok(Found::Profile(p)) => Ok(Json(json!({"platform": p.platform, "handle": p.handle, "display": p.display}))), Ok(Found::Work(_)) => Err(err::coded(422, "E_PROFILE")), Err(Miss::NotALink) => Err(err::coded(400, "E_NOT_LINK")), Err(Miss::Gone) => Err(err::coded(404, "E_GONE")), Err(Miss::Unread(_)) => Err(err::unread("platform")) }
+    match app.resolver.find(&u).await { Ok(Found::Profile(p)) => Ok(Json(json!({"platform": p.platform, "handle": p.handle, "display": p.display}))), Ok(Found::Work(_)) => Err(err::coded(422, "E_PROFILE")), Err(Miss::NotALink) => Err(err::coded(400, "E_NOT_LINK")), Err(Miss::Gone) => Err(err::coded(404, "E_NO_PAGE")), Err(Miss::Unread(_)) => Err(err::unread("platform")) }
 }
 
 #[derive(Deserialize)]
@@ -356,7 +356,7 @@ pub async fn check(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Pa
         let t = resolve::target(&u).ok_or_else(|| err::coded(400, "E_NOT_LINK"))?;
         if matches!(t, resolve::Target::XProfile(_)) { return Err(err::coded(422, "E_X_POST")) }
         let t = match t { resolve::Target::YoutubeVideo(_) | resolve::Target::BiliVideo(_) | resolve::Target::GithubRepo(..) => return Err(err::coded(422, "E_PROFILE")), t => t };
-        let p = match app.resolver.profile_of(&t).await { Ok(p) => p, Err(Miss::Gone) => return Err(err::coded(404, "E_GONE")), Err(_) => return Err(err::unread("page")) };
+        let p = match app.resolver.profile_of(&t).await { Ok(p) => p, Err(Miss::Gone) => return Err(err::coded(404, "E_NO_PAGE")), Err(_) => return Err(err::unread("page")) };
         let (named, any) = (resolve::points_at(&p.text, &root), resolve::points(&p.text));
         let (pf, h) = (p.platform, p.handle.clone());
         let o = bindings::from_page(&app, p, &root).await.map_err(|e| err::unread(e.to_string()))?;
