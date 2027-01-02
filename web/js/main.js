@@ -61,6 +61,7 @@ export const title = t => { document.title = t ? t + ' · nedavah' : 'nedavah'; 
 /* 角标：未读消息与通知 */
 export const badge = { set(k, n) { if (counts[k] !== n) { counts[k] = n; chrome(); } } };
 onMe(() => { counts.notices = me.v?.unread || 0; if (!me.v) counts.chat = 0; chrome(); if (me.v) import('./talks.js').then(m => m.wake()); else import('./talks.js').then(m => m.reset()); });
+/* 下拉：目录也当场重读 */ if (APP) import('./pull.js').then(m => m.pull(host, async () => { await import('./home.js').then(h => h.directory(true)).catch(() => { }); await show(); }));
 live.on('notice', d => { if (!d.instead) badge.set('notices', counts.notices + 1); if (d.kind === 'renamed') refresh(); }); live.on('notices-read', () => badge.set('notices', 0));
 const opened = () => { const o = $('#opening'); o?.classList.add('off'); setTimeout(() => o?.remove(), 200); }; setTimeout(opened, 4000);
 await load(); show().finally(opened).then(() => APP && (window.requestIdleCallback || setTimeout)(async () => { /* 空下来把各页的程序取好，头一次点进去也不用等 */ for (const [, f] of routes) await f().catch(() => { }); }));
