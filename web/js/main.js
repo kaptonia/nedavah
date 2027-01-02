@@ -1,5 +1,5 @@
 /* 换页：地址一变，画对应的一页。每页交回一个收拾的函数。 */
-import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen, spoken } from './util.js';
+import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen, spoken, bones } from './util.js';
 import { me, conf, load, refresh, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
 import { MARK } from './mark.js'; import { install, APP } from './install.js';
@@ -50,9 +50,10 @@ export async function show(back) {
   undo?.(); undo = null; keyed = null; was = r?.[1] || null; const from = document.body.dataset.level, way = APP && from ? MAIN.includes(path) ? from === 'in' ? 'out' : '' : back ? 'out' : 'in' : ''; const old = host.childElementCount > 0, box = el('div', { class: 'page soon' }), place = () => scrollTo(0, back && spots.has(history.state?.k) ? spots.get(history.state.k) : 0);
   const change = async () => { if (t !== turn) return box.remove(); const kids = [...host.children].filter(c => c !== box), prev = kids.find(c => !c.classList.contains('gone')); for (const c of kids) if (c !== prev) c.remove(); swap(prev, box, () => { settle(); place(); }, way); if (!box.contains(document.activeElement)) box.querySelector('[autofocus]')?.focus({ preventScroll: true }); };
   if (!r) { host.append(box); put(box, el('div', { class: 'wrap col' }, empty(S.none, el('a', { class: 'btn', href: '/' }, S.nav.home)))); title(''); return change(); }
-  let m; try { m = await r[1](); } catch { return location.reload(); } if (t !== turn) return; host.append(box);
-  const done = (async () => { try { return await m.default(box, ...args) || null; } catch (e) { console.error(e); if (t === turn) put(box, el('div', { class: 'wrap col' }, empty(S.err.E_SERVER, btn(S.retry, () => show())))); return null; } })().then(u => { if (t === turn) undo = u; else u?.(); });
-  await Promise.race([done, wait(old ? 450 : 250)]); if (t === turn) await seen(box); await change(); await done; if (t === turn && back) place(); if (APP && t === turn) late();
+  /* 网页上等画好再换；应用里点下去就动：先推进占位，画好一块填一块 */
+  let m = null; const load = async () => { try { return await r[1](); } catch { location.reload(); return new Promise(() => { }); } }; if (APP) { called = ''; chrome(); } else { m = await load(); if (t !== turn) return; } host.append(box);
+  const done = (async () => { m ||= await load(); if (t !== turn) return null; try { return await m.default(box, ...args) || null; } catch (e) { console.error(e); if (t === turn) put(box, el('div', { class: 'wrap col' }, empty(S.err.E_SERVER, btn(S.retry, () => show())))); return null; } })().then(u => { if (t === turn) undo = u; else u?.(); });
+  await Promise.race([done, wait(APP && old ? 50 : old ? 450 : 250)]); if (APP && old) { if (!box.childNodes.length) put(box, el('div', { class: 'wrap col' }, bones(3))); } else if (t === turn) await seen(box); await change(); await done; if (t === turn && back) place(); if (APP && t === turn) late();
 }
 addEventListener('popstate', () => show(true));
 document.addEventListener('click', e => { const a = e.target.closest?.('a[href]'); if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute('download')) return; const h = a.getAttribute('href'); if (!h.startsWith('/') || h.startsWith('//') || h.startsWith('/api/')) return; e.preventDefault(); go(h); });
@@ -61,4 +62,4 @@ export const title = t => { document.title = t ? t + ' · nedavah' : 'nedavah'; 
 export const badge = { set(k, n) { if (counts[k] !== n) { counts[k] = n; chrome(); } } };
 onMe(() => { counts.notices = me.v?.unread || 0; if (!me.v) counts.chat = 0; chrome(); if (me.v) import('./talks.js').then(m => m.wake()); else import('./talks.js').then(m => m.reset()); });
 live.on('notice', d => { if (!d.instead) badge.set('notices', counts.notices + 1); if (d.kind === 'renamed') refresh(); }); live.on('notices-read', () => badge.set('notices', 0));
-await load(); show();
+await load(); show().then(() => APP && (window.requestIdleCallback || setTimeout)(async () => { /* 空下来把各页的程序取好，头一次点进去也不用等 */ for (const [, f] of routes) await f().catch(() => { }); }));
