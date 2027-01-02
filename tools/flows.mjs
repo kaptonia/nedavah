@@ -23,6 +23,11 @@ async function signup(t, name) {
 }
 const wallet = async (t, scope) => { await t.until('样张钱包', `!!document.querySelector('[data-rdns="sample.nedavah"]')`); await t.click('[data-rdns="sample.nedavah"]'); };
 const F = {
+  async 手机顶上的添加条() {
+    /* 手机浏览器里有，关掉就不再出现；会话页、电脑上没有；给了安装框的一点就弹 */
+    const t = await open('/', { phone: true }); await t.cdp('Network.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36' }); await t.cdp('Page.reload'); await nap(600); await t.see('把 nedavah 添加到桌面'); await t.shot(join(OUT, 'addbar.png')); await t.tap('添加', '.addbar'); await t.until('步骤', `document.querySelectorAll('.sheet .steps3 li').length === 3`); await nap(300); await t.tap('关闭', '.sheet footer'); await nap(500);
+    if (await t.ev('document.documentElement.scrollWidth > innerWidth')) throw new Error('横着能滚'); await t.ev(`dispatchEvent(Object.assign(new Event('beforeinstallprompt', { cancelable: true }), { prompt: async () => { window.asked = 1; } }))`); await t.tap('添加', '.addbar'); await t.until('弹安装框', 'window.asked === 1'); await t.at('/messages'); await nap(300); if (await t.ev(`!!document.querySelector('.addbar')?.checkVisibility()`)) throw new Error('会话页不该有'); await t.at('/'); await t.click('.addbar .iconbtn'); await t.cdp('Page.reload'); await nap(1500); if (await t.ev(`!!document.querySelector('.addbar')`)) throw new Error('关掉又出来'); const d = await open('/'); if (await d.ev(`!!document.querySelector('.addbar')`)) throw new Error('电脑上不该有'); return [t, d];
+  },
   async 从桌面打开() {
     /* 应用的版式：四个主屏有底栏，点进去只有返回；转场一进一出，退回时还在原来的位置；没有站点的页头页脚 */
     const t = await as('linxia', '/me', { phone: true }); await t.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { value: true })` }); await t.cdp('Page.reload'); await nap(600); await t.see('语言'); const look = () => t.ev(`JSON.stringify([!!document.querySelector('.top,.foot'), document.querySelector('.tabbar').checkVisibility(), document.querySelector('.abar b,.abar .big')?.textContent || ''])`), want = async (what, x) => { await nap(450); const g = await look(); if (g !== J(x)) throw new Error(what + ' ' + g); };

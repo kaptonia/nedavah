@@ -2,7 +2,7 @@
 import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen, spoken, bones } from './util.js';
 import { me, conf, load, refresh, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
-import { MARK } from './mark.js'; import { install, APP } from './install.js';
+import { MARK } from './mark.js'; import { install, addBar, APP } from './install.js';
 import './zk.js';
 if (conf.sample) await import('./sample.js');
 /* 同一份文件里的另一页 */
@@ -15,7 +15,7 @@ const routes = [
   [/^\/become$/, () => import('./become.js')], [/^\/sell(?:\/(\w+))?$/, () => import('./sell.js')], [/^\/orders(?:\/(\d+)\/(0x[0-9a-f]{40}))?$/, () => import('./orders.js')], [/^\/about$/, () => import('./about.js')], [/^\/house$/, () => import('./house.js')], [/^\/stage$/, () => import('./stage.js')]
 ];
 const app = $('#app'), host = el('main', { id: 'main', tabindex: '-1' }), head = el('header', { class: 'top' }), bar = el('nav', { class: 'tabbar', 'aria-label': S.nav.label }), foot = el('footer', { class: 'foot' }), abar = APP && el('header', { class: 'abar' });
-app.append(el('a', { class: 'skip', href: '#main' }, S.nav.skip), conf.rehearsal ? el('p', { class: 'trial' }, S.rehearsal) : '', APP ? abar : head, host, APP ? '' : foot, bar);
+app.append(el('a', { class: 'skip', href: '#main' }, S.nav.skip), conf.rehearsal ? el('p', { class: 'trial' }, S.rehearsal) : '', addBar(), APP ? abar : head, host, APP ? '' : foot, bar);
 export const counts = { chat: 0, notices: 0 };
 const tab = () => { const p = location.pathname; return p === '/' || p === '/tune' || p === '/topic' ? 'home' : p.startsWith('/messages') ? 'chat' : p === '/notices' ? 'bell' : p.startsWith('/me') || p === '/become' || p.startsWith('/badges') || p.startsWith('/sell') || p === '/collect' || p.startsWith('/orders') || p.startsWith('/acts') ? 'me' : ''; };
 const brand = () => { const a = el('a', { class: 'brand', href: '/', 'aria-label': 'nedavah' }); a.innerHTML = MARK; return a; };
