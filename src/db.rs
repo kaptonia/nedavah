@@ -24,7 +24,7 @@ impl Db {
         if c.prepare("SELECT 1 FROM pragma_table_info('receipts') WHERE name='account'")?.exists([])? { c.execute_batch("CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address)); INSERT OR IGNORE INTO purchases SELECT account,chain,order_address,at FROM receipts WHERE account IS NOT NULL; DROP TABLE receipts;")?; }
         c.execute_batch(SCHEMA)?;
         // What the site already keeps is brought along: a column added since then.
-        for (table, column, kind) in [("shops", "panel", "TEXT")] {
+        for (table, column, kind) in [("shops", "panel", "TEXT"), ("pictures", "let_go", "INTEGER"), ("receipts", "opened", "INTEGER")] {
             if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"))?.exists([])? { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?; }
         }
         // A post once stood for one address; now for several.
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS old_handles(handle TEXT PRIMARY KEY, address TEXT NOT
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL, message TEXT NOT NULL, data TEXT, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 -- The files are in `pictures/`, each under its digest.
-CREATE TABLE IF NOT EXISTS pictures(sha TEXT PRIMARY KEY, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pictures(sha TEXT PRIMARY KEY, w INTEGER, h INTEGER, by_account TEXT NOT NULL, at INTEGER NOT NULL, size INTEGER NOT NULL, let_go INTEGER);
 -- Authors a reader wants to find again: seen by that reader alone, told to nobody, counted nowhere.
 CREATE TABLE IF NOT EXISTS shelf(account TEXT NOT NULL, root TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,root));
 -- What an author asks for a month. Without a price there is no subscribing.
@@ -183,10 +183,51 @@ CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, n
 CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);
 CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
--- Receipts of orders whose cases are not open (receipts.rs). `box` is sealed, `buyer` a keyed hash.
-CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
+-- Receipts of orders (receipts.rs), until their case has been closed for a month. `box` is sealed, `buyer` a keyed hash.
+CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, opened INTEGER, PRIMARY KEY(chain,order_address));
 CREATE INDEX IF NOT EXISTS receipts_buyer ON receipts(buyer);
 -- Orders an account handed the receipt of in: its purchases, on whatever device.
 CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address));
 CREATE INDEX IF NOT EXISTS purchases_order ON purchases(order_address);
+-- Whatever takes a picture off something marks it let go; one that nothing else shows is then gone
+-- for everybody. One never yet shown is a draft's and has no mark.
+CREATE TRIGGER IF NOT EXISTS face_off AFTER UPDATE OF avatar ON accounts WHEN OLD.avatar IS NOT NULL AND OLD.avatar IS NOT NEW.avatar BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.avatar; END;
+CREATE TRIGGER IF NOT EXISTS project_cover_off AFTER UPDATE OF cover ON projects WHEN OLD.cover IS NOT NULL AND OLD.cover IS NOT NEW.cover BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.cover; END;
+CREATE TRIGGER IF NOT EXISTS cover_off AFTER UPDATE OF cover ON posts WHEN OLD.cover IS NOT NULL AND OLD.cover IS NOT NEW.cover BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.cover; END;
+CREATE TRIGGER IF NOT EXISTS cover_gone AFTER DELETE ON posts WHEN OLD.cover IS NOT NULL BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.cover; END;
+CREATE TRIGGER IF NOT EXISTS badge_off AFTER UPDATE OF pic ON badges WHEN OLD.pic IS NOT NULL AND OLD.pic IS NOT NEW.pic BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.pic; END;
+CREATE TRIGGER IF NOT EXISTS badge_gone AFTER DELETE ON badges WHEN OLD.pic IS NOT NULL BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha=OLD.pic; END;
+CREATE TRIGGER IF NOT EXISTS note_off AFTER UPDATE OF pics ON notes BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha IN (SELECT json_extract(value,'$.sha') FROM json_each(OLD.pics)); END;
+CREATE TRIGGER IF NOT EXISTS note_gone AFTER DELETE ON notes BEGIN UPDATE pictures SET let_go=unixepoch() WHERE sha IN (SELECT json_extract(value,'$.sha') FROM json_each(OLD.pics)); END;
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn at(n: &str) -> std::path::PathBuf { std::env::temp_dir().join(format!("nedavah-db-{}-{n}", std::process::id())) }
+    fn let_go(d: &Db, sha: &str) -> bool { d.run(|c| c.query_row("SELECT let_go IS NOT NULL FROM pictures WHERE sha=?", [sha], |r| r.get(0))).unwrap() }
+    #[test]
+    fn a_picture_is_let_go_by_whatever_wore_it() {
+        let f = at("new"); let _ = std::fs::remove_file(&f);
+        let d = Db::open(&f).unwrap();
+        d.run(|c| c.execute_batch("INSERT INTO pictures(sha,by_account,at,size) VALUES('a','x',0,1),('b','x',0,1),('c','x',0,1); INSERT INTO posts(work,cover) VALUES('w','a'); INSERT INTO notes(work,root,body,pics,at) VALUES('w','r','','[{\"sha\":\"b\"}]',0);")).unwrap();
+        assert!(!let_go(&d, "a") && !let_go(&d, "b"));
+        d.run(|c| c.execute_batch("UPDATE posts SET links='[1]'; UPDATE posts SET cover='a'")).unwrap();
+        assert!(!let_go(&d, "a"), "nothing changed");
+        d.run(|c| c.execute_batch("DELETE FROM posts; DELETE FROM notes")).unwrap();
+        assert!(let_go(&d, "a") && let_go(&d, "b") && !let_go(&d, "c"));
+        let _ = std::fs::remove_file(&f);
+    }
+    /// What an earlier version left behind opens, gains what is new, and opens again.
+    #[test]
+    fn earlier_books_open() {
+        let f = at("old"); let _ = std::fs::remove_file(&f);
+        drop(Db::open(&f).unwrap());
+        let c = Connection::open(&f).unwrap();
+        for t in ["face_off", "project_cover_off", "cover_off", "cover_gone", "badge_off", "badge_gone", "note_off", "note_gone"] { c.execute_batch(&format!("DROP TRIGGER {t}")).unwrap(); }
+        c.execute_batch("ALTER TABLE pictures DROP COLUMN let_go; DROP TABLE receipts; DROP TABLE purchases; CREATE TABLE receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address)); INSERT INTO receipts VALUES(1,'o','t','s',x'00',x'00','me',NULL,NULL,'1',5)").unwrap();
+        drop(c);
+        for _ in 0..2 { let d = Db::open(&f).unwrap(); assert_eq!(d.run(|c| c.query_row("SELECT account FROM purchases WHERE order_address='o'", [], |r| r.get::<_, String>(0))).unwrap(), "me"); d.run(|c| c.execute_batch("SELECT let_go FROM pictures; SELECT opened FROM receipts")).unwrap(); }
+        let _ = std::fs::remove_file(&f);
+    }
+}

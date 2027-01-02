@@ -43,13 +43,15 @@ async function setup(t) {
   await t.key('WSetupContinue'); await pin(t); return w;
 }
 async function pin(t) { await t.at('passcode-set'); await t.put(0, PIN); await t.put(1, PIN); await t.key('WSetupContinue'); }
-async function backup(t) { await t.at('backup-file'); await t.key('WSetupFileGet'); await t.at('backup-file.made'); await t.key('WSetupContinue'); await t.at('setup-done*'); }
+async function backup(t) { await t.at('backup-file', 'backup-file.stale'); await t.key('WSetupFileGet'); await t.at('backup-file.made'); await t.key('WSetupContinue'); await t.at('setup-done*'); }
+/* 另一个浏览器：只有十二个词 */
+async function bring(u, mine) { await u.go(ERV + '/', 'true'); await u.at('start'); await u.key('PinRecoverTitle'); await u.at('restore'); await u.key('IdTabWords'); await u.at('restore-words'); for (let i = 0; i < 12; i++) await u.put(i, mine[i]); await u.key('WSetupContinue'); await pin(u); await u.at('restore-scan.done'); }
 const item = scene.zik.ahe.root, shop = await local('/shops/' + item);
 /* 一件数字商品，押金够，买得到 */ const one = shop.items.find(i => i.title.startsWith('四季')) || shop.items.find(i => i.kind === 'digital' && !i.soldOut);
 let bad = 0; const only = process.argv.slice(3), walk = async (name, f) => { if (only.length && !only.some(x => name.includes(x))) return; const t0 = Date.now(); try { await f(); console.log('✓', name, Math.round((Date.now() - t0) / 1000) + ' 秒'); } catch (e) { bad++; console.log('✗', name, '：', e.stack.split('\n').slice(0, 4).join('\n')); for (const [i, t] of (walk.on || []).entries()) await t.shot(join(OUT, `eravon-bad-${i}.png`)).catch(() => { }); } };
 /* 从商品页到付款地址 */
 async function order(t, say = () => { }, what = one) {
-  await t.go(`${SITE}/a/${item}/shop/${what.id}`, `!!document.querySelector('.gbuy .btn')`); await t.until('付款键', `!document.querySelector('.gbuy .gkeys .btn.primary')?.disabled`); await t.click('.gbuy .gkeys .btn.primary'); await t.until('两个去处', `document.querySelectorAll('.sheet [data-pay]').length === 2 && document.querySelector('.sheet [data-pay]').dataset.pay === 'web'`); await nap(400); await t.shot(join(OUT, 'eravon-sheet.png')); await t.click('.sheet [data-pay=web]');
+  await t.go(`${SITE}/a/${item}/shop/${what.id}`, `!!document.querySelector('.gbuy .btn')`); await t.until('付款键', `!document.querySelector('.gbuy .gkeys .btn.primary')?.disabled`); await nap(700); await t.click('.gbuy .gkeys .btn.primary'); await t.until('两个去处', `document.querySelectorAll('.sheet [data-pay]').length === 2 && document.querySelector('.sheet [data-pay]').dataset.pay === 'web'`); await nap(400); await t.shot(join(OUT, 'eravon-sheet.png')); await t.click('.sheet [data-pay=web]');
   await t.at('entry.need-key', 'unlock*', 'pay*'); await say();
 }
 const sign = async t => {
@@ -57,7 +59,7 @@ const sign = async t => {
   await t.at('order-save.need'); await t.key('WFundsSaveGet'); await t.at('order-save.saved'); await t.key('WizardNext').catch(() => { }); await nap(400); await t.key('WFundsSaveKept'); await t.key('WizardNext'); await t.at('receipt-hand.held'); await t.key('WizardNext'); await t.at('pay-address*');
 };
 let words, at;
-await walk('没有钱包的读者从商品页付款，回到本站，卖家开案、交付，在网页端确认收货', async () => {
+await walk('没有钱包的读者从商品页付款，回到本站，卖家开案、交付，换一台设备确认收货', async () => {
   const w = await purse(), t = await reader(w); walk.on = [t]; t.home = w.address; await order(t, async () => { await t.key('WizardNext'); await t.at('start.pending'); words = await setup(t); await backup(t); await t.key('WSetupContinue'); });
   await sign(t); await t.shot(join(OUT, 'eravon-address.png')); await t.key(t.phone ? 'WFundsPayInApp' : 'WFundsPayInjected'); await t.at('pay-arrived*'); await t.shot(join(OUT, 'eravon-arrived.png')); await t.key('=' + await t.ev(`EW.host.snapshot('pay-arrived').back.key`));
   await t.until('回到本站的订单页', `location.origin === ${J(SITE)} && /^\\/orders\\/\\d+\\/0x/.test(location.pathname)`, 20); await t.see('货款已到账'); at = (await t.ev('location.pathname')).split('/').at(-1); await t.shot(join(OUT, 'eravon-back.png'));
@@ -65,12 +67,13 @@ await walk('没有钱包的读者从商品页付款，回到本站，卖家开�
   /* 卖家那一侧：收到回执、开案、交付；读者没有登录，认的是这台设备记下的单 */
   const seller = new L.User(`http://127.0.0.1:${PORT}`, scene.users.ahe.words); await seller.enter(); const mine = (await seller.api('/shop/orders?mine=true')).waiting.find(x => x.order === at); if (!mine) throw new Error('卖家没有收到回执'); await sample('open-case', { root: item, receipt: mine.receipt }); await t.see('进行中', 40); await sample('deliver', { root: item, order: at }); await t.see('等待确认', 40); await t.shot(join(OUT, 'eravon-delivered.png'));
   /* 网页端：同一个地方接着办，手续费由外部钱包转 ETH */
-  await t.go(ERV + '/?lang=zh#/orders'); await t.at('unlock*'); await t.put(0, PIN); await t.at('orders.active'); await t.shot(join(OUT, 'eravon-orders.png')); await t.first(); await t.at('order.await-confirm'); await t.shot(join(OUT, 'eravon-order.png')); await rpc('anvil_setBalance', [await t.ev(`EW.host.snapshot('vault').anchor`).catch(() => ''), '0xde0b6b3a7640000']).catch(() => { });
-  await t.key('WOrdConfirmSelf'); await t.at('confirm-send.review'); await t.shot(join(OUT, 'eravon-confirm.png')); await t.key('BoConfirmSend'); await t.at('confirm-send.done', 'tx-run.done'); await t.go(`${SITE}/orders/${L.CHAIN}/${at}`, `!!document.querySelector('.phead')`); await t.see('已放款', 40);
+  await t.go(ERV + '/?lang=zh#/orders'); await t.at('unlock*'); await t.put(0, PIN); await t.at('orders.active'); await t.shot(join(OUT, 'eravon-orders.png')); await t.first(); await t.at('order.await-confirm'); await t.shot(join(OUT, 'eravon-order.png')); await t.close();
+  /* 已开案、已交付的单，换一台只有助记词的设备也要确认得了：订单全文靠站点留着的回执重建 */ const u = await reader(w); walk.on = [u]; await bring(u, words); await u.key('WSetupContinue'); await backup(u); await u.go(ERV + '/?lang=zh#/orders'); await u.at('unlock*'); await u.put(0, PIN); await u.at('orders.active'); await u.first(); await u.at('order.await-confirm'); await rpc('anvil_setBalance', [await u.ev(`EW.host.snapshot('vault').anchor`).catch(() => ''), '0xde0b6b3a7640000']).catch(() => { });
+  await u.key('WOrdConfirmSelf'); await u.at('confirm-send.review'); await u.shot(join(OUT, 'eravon-confirm.png')); await u.key('BoConfirmSend'); await u.at('confirm-send.done', 'tx-run.done'); await u.go(`${SITE}/orders/${L.CHAIN}/${at}`, `!!document.querySelector('.phead')`); await u.see('已放款', 40);
 });
 await walk('签了单没有付款，换一台设备凭助记词找回', async () => {
   const w = await purse(), t = await reader(w), ids = []; walk.on = [t]; t.home = w.address; let mine; await order(t, async () => { await t.key('WizardNext'); await t.at('start.pending'); mine = await setup(t); await backup(t); await t.key('WSetupContinue'); }); await sign(t); await t.close();
-  const u = await reader(w); walk.on = [u]; await u.go(ERV + '/', 'true'); await u.at('start'); await u.key('PinRecoverTitle'); await u.at('restore'); await u.key('IdTabWords'); await u.at('restore-words'); for (let i = 0; i < 12; i++) await u.put(i, mine[i]); await u.key('WSetupContinue'); await pin(u); await u.at('restore-scan.done'); await u.shot(join(OUT, 'eravon-found.png')); const f = await u.ev(`EW.host.snapshot('restore-scan').scan`); if (f.viewOnly !== 0 || !await u.ev(`document.body.innerText.replace(/[\\u2060\\u2066-\\u2069]/g, '').includes(EW.t('WSetupScanFound', 1).replace(/[\\u2060\\u2066-\\u2069]/g, ''))`)) throw new Error('没有找回：' + J(f)); await u.close();
+  const u = await reader(w); walk.on = [u]; await bring(u, mine); await u.shot(join(OUT, 'eravon-found.png')); const f = await u.ev(`EW.host.snapshot('restore-scan').scan`); if (f.viewOnly !== 0 || !await u.ev(`document.body.innerText.replace(/[\\u2060\\u2066-\\u2069]/g, '').includes(EW.t('WSetupScanFound', 1).replace(/[\\u2060\\u2066-\\u2069]/g, ''))`)) throw new Error('没有找回：' + J(f)); await u.close();
 });
 await walk('登录着的读者在网页端分两段付一单约稿，交付时收到通知', async () => {
   const com = shop.items.find(i => i.kind === 'commission' && !i.soldOut), w = await purse(), t = await reader(w, { phone: true }); walk.on = [t]; t.home = w.address; const u = new L.User(`http://127.0.0.1:${PORT}`); await u.enter('stage' + Date.now().toString(36).slice(-5), '分段付款的人', '');

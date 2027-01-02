@@ -198,7 +198,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/talks/{id}/invites", get(chat::invites).post(chat::invite)).route("/talks/{id}/invites/{inv}", delete(chat::revoke)).route("/talks/{id}/renew", post(chat::renew))
         .route("/invites/{inv}", get(chat::peek).post(chat::use_invite))
         .route("/talks/{id}/files", post(chat::put_file).layer(DefaultBodyLimit::max(26 << 20))).route("/files/{file}", get(chat::get_file))
-        .route("/reports", post(moderation::report).get(moderation::list)).route("/reports/{id}", post(moderation::act))
+        .route("/reports", post(moderation::report).get(moderation::list)).route("/reports/{id}", post(moderation::act)).route("/reports/pictures/{sha}", get(crate::pictures::proof))
         .route("/subs", get(monthly::mine).post(monthly::begin)).route("/subs/before", get(monthly::before)).route("/subs/owing", get(monthly::owing)).route("/subs/{id}", put(monthly::sent).delete(monthly::stop)).route("/subs/{id}/words", put(monthly::reword))
         .route("/shops/{root}", get(shop::show).put(shop::save))
         .route("/arbiters/{address}", get(arbiters::show))

@@ -177,7 +177,7 @@ pub async fn state(State(app): S, h: HeaderMap) -> Api<Json<Value>> {
             "charges": rows(c, "SELECT sub, month, tx FROM charges ORDER BY month")?,
             "projects": rows(c, "SELECT id, root, open, price FROM projects")?,
             "shops": rows(c, "SELECT root, open, panel, at FROM shops ORDER BY at")?,
-            "receipts": rows(c, "SELECT chain, order_address orderAddress, terms, seller, amount, open_by openBy, at, paid_at paidAt FROM receipts ORDER BY at")?,
+            "receipts": rows(c, "SELECT chain, order_address orderAddress, terms, seller, amount, open_by openBy, at, paid_at paidAt, opened FROM receipts ORDER BY at")?,
             "readTo": rows(c, "SELECT name, block FROM looked ORDER BY name")?,
             "noticesByKind": rows(c, "SELECT kind, count(*) count, max(at) last FROM notices GROUP BY kind")?,
         }))

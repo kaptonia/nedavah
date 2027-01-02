@@ -449,7 +449,7 @@ pub async fn show(State(app): S, Extension(Visitor(ip)): Extension<Visitor>, Pat
             (b, whole)
         }
     };
-    Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, if whole { "public, max-age=86400" } else { "public, max-age=60" })], b.as_ref().clone()).into_response())
+    Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, if whole { "public, max-age=86400" } else { "public, max-age=60" }), crate::pictures::EDGE], b.as_ref().clone()).into_response())
 }
 
 #[cfg(test)]

@@ -88,7 +88,7 @@ async fn take(app: &Arc<App>, me: &str, root: &str, u: &url::Url) -> Api<String>
 pub async fn withdraw(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<Value>> {
     let root = author_of(&app, &id).filter(|r| identity::root_of(&app, &a).as_deref() == Some(r)).ok_or_else(|| err::forbidden("not the author"))?;
     app.db.run(|c| c.execute("UPDATE works SET hidden='author' WHERE id=? AND hidden IS NULL", [&id]))?;
-    if crate::posts::is(&app, &id) && load(&app, &id).is_some_and(|r| r.hidden.as_deref() == Some("author")) { crate::posts::erase(&app, &id)? }
+    if crate::posts::is(&app, &id) && load(&app, &id).is_some_and(|r| r.hidden.as_deref() == Some("author")) { crate::posts::erase(&app, &id)?; crate::pictures::sweep(&app); }
     app.bus.say(format!("author:{root}"), "author", json!({"root": root}));
     app.bus.say(format!("work:{id}"), "work", json!({"id": id}));
     Ok(Json(json!({})))

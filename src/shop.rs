@@ -62,6 +62,8 @@ impl Kernel {
     pub fn net(&self, chain: u64) -> Option<(&Rpc, &str)> { self.nets.iter().find(|n| n.0 == chain).map(|n| (&n.1, n.2.as_str())) }
     /// Whether the site has read this order's case.
     pub fn opened(&self, chain: u64, at: &str) -> bool { self.snap().is_some_and(|s| s.orders.iter().any(|o| o.chain == chain && o.instance == at)) }
+    /// When the order's case closed.
+    pub fn closed(&self, chain: u64, at: &str) -> Option<i64> { self.snap()?.orders.iter().find(|o| o.chain == chain && o.instance == at)?.closed_at }
     pub fn chains(&self) -> Vec<akhuzan_market::config::Chain> { self.cfg.iter().flat_map(|c| c.chains.iter().cloned()).collect() }
 }
 

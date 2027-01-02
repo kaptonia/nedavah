@@ -165,7 +165,7 @@ pub async fn turn(State(app): S, Me(a): Me, Path(id): Path<String>, Json(q): Jso
 pub async fn withdraw(State(app): S, Me(a): Me, Path(id): Path<String>) -> Api<Json<Value>> {
     let p = own(&app, &a, &id)?;
     if p.company.is_some() && p.stage != "draft" { return Err(err::coded(409, "E_BY_COMPANY")) }
-    app.db.run(|d| d.execute("UPDATE projects SET hidden='author' WHERE id=? AND hidden IS NULL", [&id]))?;
+    app.db.run(|d| d.execute("UPDATE projects SET hidden='author', cover=NULL WHERE id=? AND hidden IS NULL", [&id]))?;
     company::drop_acts(&app, &id, None);
     monthly::closed_for(&app, "project=?", &id, "closed");
     tell(&app, &p);
