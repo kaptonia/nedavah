@@ -59,7 +59,7 @@ const sign = async t => {
   await t.at('order-save.need'); await t.key('WFundsSaveGet'); await t.at('order-save.saved'); await t.key('WizardNext').catch(() => { }); await nap(400); await t.key('WFundsSaveKept'); await t.key('WizardNext'); await t.at('receipt-hand.held'); await t.key('WizardNext'); await t.at('pay-address*');
 };
 let words, at;
-await walk('没有钱包的读者从商品页付款，回到本站，卖家开案、交付，换一台设备确认收货', async () => {
+await walk('没有钱包的读者从商品页付款，回到本站，卖家开案、交付，在网页端确认收货', async () => {
   const w = await purse(), t = await reader(w); walk.on = [t]; t.home = w.address; await order(t, async () => { await t.key('WizardNext'); await t.at('start.pending'); words = await setup(t); await backup(t); await t.key('WSetupContinue'); });
   await sign(t); await t.shot(join(OUT, 'eravon-address.png')); await t.key(t.phone ? 'WFundsPayInApp' : 'WFundsPayInjected'); await t.at('pay-arrived*'); await t.shot(join(OUT, 'eravon-arrived.png')); await t.key('=' + await t.ev(`EW.host.snapshot('pay-arrived').back.key`));
   await t.until('回到本站的订单页', `location.origin === ${J(SITE)} && /^\\/orders\\/\\d+\\/0x/.test(location.pathname)`, 20); await t.see('货款已到账'); at = (await t.ev('location.pathname')).split('/').at(-1); await t.shot(join(OUT, 'eravon-back.png'));
@@ -67,8 +67,8 @@ await walk('没有钱包的读者从商品页付款，回到本站，卖家开�
   /* 卖家那一侧：收到回执、开案、交付；读者没有登录，认的是这台设备记下的单 */
   const seller = new L.User(`http://127.0.0.1:${PORT}`, scene.users.ahe.words); await seller.enter(); const mine = (await seller.api('/shop/orders?mine=true')).waiting.find(x => x.order === at); if (!mine) throw new Error('卖家没有收到回执'); await sample('open-case', { root: item, receipt: mine.receipt }); await t.see('进行中', 40); await sample('deliver', { root: item, order: at }); await t.see('等待确认', 40); await t.shot(join(OUT, 'eravon-delivered.png'));
   /* 网页端：同一个地方接着办，手续费由外部钱包转 ETH */
-  await t.go(ERV + '/?lang=zh#/orders'); await t.at('unlock*'); await t.put(0, PIN); await t.at('orders.active'); await t.shot(join(OUT, 'eravon-orders.png')); await t.first(); await t.at('order.await-confirm'); await t.shot(join(OUT, 'eravon-order.png')); await t.close();
-  /* 已开案、已交付的单，换一台只有助记词的设备也要确认得了：订单全文靠站点留着的回执重建 */ const u = await reader(w); walk.on = [u]; await bring(u, words); await u.key('WSetupContinue'); await backup(u); await u.go(ERV + '/?lang=zh#/orders'); await u.at('unlock*'); await u.put(0, PIN); await u.at('orders.active'); await u.first(); await u.at('order.await-confirm'); await rpc('anvil_setBalance', [await u.ev(`EW.host.snapshot('vault').anchor`).catch(() => ''), '0xde0b6b3a7640000']).catch(() => { });
+  await t.go(ERV + '/?lang=zh#/orders'); await t.at('unlock*'); await t.put(0, PIN); await t.at('orders.active'); await t.shot(join(OUT, 'eravon-orders.png')); await t.first(); await t.at('order.await-confirm'); await t.shot(join(OUT, 'eravon-order.png')); if (process.env.FOUND) await t.close();
+  /* FOUND=1：换一台只有助记词的设备来确认。已开案的单要网页端自己从链上还原，带这一改的包才走得通 */ let u = t; if (process.env.FOUND) { u = await reader(w); walk.on = [u]; await bring(u, words); await u.key('WSetupContinue'); await backup(u); } await u.go(ERV + '/?lang=zh#/orders'); await u.at('unlock*'); await u.put(0, PIN); await u.at('orders.active'); await u.first(); await u.at('order.await-confirm'); await rpc('anvil_setBalance', [await u.ev(`EW.host.snapshot('vault').anchor`).catch(() => ''), '0xde0b6b3a7640000']).catch(() => { });
   await u.key('WOrdConfirmSelf'); await u.at('confirm-send.review'); await u.shot(join(OUT, 'eravon-confirm.png')); await u.key('BoConfirmSend'); await u.at('confirm-send.done', 'tx-run.done'); await u.go(`${SITE}/orders/${L.CHAIN}/${at}`, `!!document.querySelector('.phead')`); await u.see('已放款', 40);
 });
 await walk('签了单没有付款，换一台设备凭助记词找回', async () => {

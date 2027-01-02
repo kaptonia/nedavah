@@ -24,7 +24,7 @@ impl Db {
         if c.prepare("SELECT 1 FROM pragma_table_info('receipts') WHERE name='account'")?.exists([])? { c.execute_batch("CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address)); INSERT OR IGNORE INTO purchases SELECT account,chain,order_address,at FROM receipts WHERE account IS NOT NULL; DROP TABLE receipts;")?; }
         c.execute_batch(SCHEMA)?;
         // What the site already keeps is brought along: a column added since then.
-        for (table, column, kind) in [("shops", "panel", "TEXT"), ("pictures", "let_go", "INTEGER"), ("receipts", "opened", "INTEGER")] {
+        for (table, column, kind) in [("shops", "panel", "TEXT"), ("pictures", "let_go", "INTEGER")] {
             if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"))?.exists([])? { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?; }
         }
         // A post once stood for one address; now for several.
@@ -183,8 +183,8 @@ CREATE TABLE IF NOT EXISTS arbiters(address TEXT NOT NULL, kind TEXT NOT NULL, n
 CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, main INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS terms_root ON terms(root, kind);
 CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL);
--- Receipts of orders (receipts.rs), until their case has been closed for a month. `box` is sealed, `buyer` a keyed hash.
-CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, opened INTEGER, PRIMARY KEY(chain,order_address));
+-- Receipts of orders whose cases are not open (receipts.rs). `box` is sealed, `buyer` a keyed hash.
+CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
 CREATE INDEX IF NOT EXISTS receipts_buyer ON receipts(buyer);
 -- Orders an account handed the receipt of in: its purchases, on whatever device.
 CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address));
@@ -227,7 +227,7 @@ mod tests {
         for t in ["face_off", "project_cover_off", "cover_off", "cover_gone", "badge_off", "badge_gone", "note_off", "note_gone"] { c.execute_batch(&format!("DROP TRIGGER {t}")).unwrap(); }
         c.execute_batch("ALTER TABLE pictures DROP COLUMN let_go; DROP TABLE receipts; DROP TABLE purchases; CREATE TABLE receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, account TEXT, prev TEXT, buyer TEXT, amount TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(chain,order_address)); INSERT INTO receipts VALUES(1,'o','t','s',x'00',x'00','me',NULL,NULL,'1',5)").unwrap();
         drop(c);
-        for _ in 0..2 { let d = Db::open(&f).unwrap(); assert_eq!(d.run(|c| c.query_row("SELECT account FROM purchases WHERE order_address='o'", [], |r| r.get::<_, String>(0))).unwrap(), "me"); d.run(|c| c.execute_batch("SELECT let_go FROM pictures; SELECT opened FROM receipts")).unwrap(); }
+        for _ in 0..2 { let d = Db::open(&f).unwrap(); assert_eq!(d.run(|c| c.query_row("SELECT account FROM purchases WHERE order_address='o'", [], |r| r.get::<_, String>(0))).unwrap(), "me"); d.run(|c| c.execute_batch("SELECT let_go FROM pictures; SELECT open_by FROM receipts")).unwrap(); }
         let _ = std::fs::remove_file(&f);
     }
 }
