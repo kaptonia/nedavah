@@ -21,7 +21,7 @@ use axum::Json;
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -34,13 +34,15 @@ pub struct Kernel {
     /// What the chain says, whoever is to judge.
     snap: RwLock<Option<Arc<derive::Snapshot>>>,
     funds: Mutex<HashMap<(u64, String), (i64, u128)>>,
+    /// Listings their sellers have taken down: chain, seller, terms. No case opens under them any more.
+    down: RwLock<HashSet<(u64, String, String)>>,
     pub seal: crypto::RecordCipher,
 }
 
 impl Kernel {
     pub fn new(c: &Config) -> Result<Kernel> {
         let seal = crypto::RecordCipher::new(&c.secret_bytes().unwrap_or_default());
-        if c.shops.is_empty() { return Ok(Kernel { cfg: None, store: None, nets: vec![], snap: RwLock::default(), funds: Mutex::default(), seal }) }
+        if c.shops.is_empty() { return Ok(Kernel { cfg: None, store: None, nets: vec![], snap: RwLock::default(), funds: Mutex::default(), down: RwLock::default(), seal }) }
         let dir = c.data.join("shops");
         std::fs::create_dir_all(&dir)?;
         let q = |s: &str| json!(s).to_string();
@@ -55,13 +57,14 @@ impl Kernel {
         m.guild.address = "*".into();
         let store = Store::open(&m.db_path(), 2)?;
         let nets = m.chains.iter().map(|c| Ok((c.id, Rpc::new(http_client(Duration::from_secs(12))?, c.rpc.clone()), c.usdc.clone()))).collect::<Result<_>>()?;
-        Ok(Kernel { cfg: Some(m), store: Some(store), nets, snap: RwLock::default(), funds: Mutex::default(), seal })
+        Ok(Kernel { cfg: Some(m), store: Some(store), nets, snap: RwLock::default(), funds: Mutex::default(), down: RwLock::default(), seal })
     }
     fn snap(&self) -> Option<Arc<derive::Snapshot>> { self.snap.read().ok()?.clone() }
     pub fn store(&self) -> Option<&Arc<Store>> { self.store.as_ref() }
     pub fn net(&self, chain: u64) -> Option<(&Rpc, &str)> { self.nets.iter().find(|n| n.0 == chain).map(|n| (&n.1, n.2.as_str())) }
     /// Whether the site has read this order's case.
     pub fn opened(&self, chain: u64, at: &str) -> bool { self.snap().is_some_and(|s| s.orders.iter().any(|o| o.chain == chain && o.instance == at)) }
+    pub fn taken_down(&self, chain: u64, seller: &str, terms: &str) -> bool { self.down.read().is_ok_and(|d| d.contains(&(chain, seller.to_string(), terms.to_string()))) }
     pub fn chains(&self) -> Vec<akhuzan_market::config::Chain> { self.cfg.iter().flat_map(|c| c.chains.iter().cloned()).collect() }
 }
 
@@ -93,7 +96,7 @@ pub async fn run(app: Arc<App>) {
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
 }
-struct Changed { chain: u64, seller: String, title: String, at: String, /** The seller has heard of it already. */ known: bool, state: &'static str, until: Option<i64> }
+struct Changed { chain: u64, seller: String, buyer: String, title: String, at: String, /** The seller has heard of it already. */ known: bool, state: &'static str, until: Option<i64> }
 /// Until when the buyer of a delivered order may confirm or ask for a refund.
 /// Until when the seller of an open order has to deliver.
 fn deliver_by(o: &derive::Order) -> Option<i64> { (o.status == "opened").then(|| o.events.iter().find(|e| e.k == "opened").map(|e| e.time + o.delivery_window as i64)).flatten() }
@@ -113,12 +116,14 @@ async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) 
     let out = Arc::new(derive::derive(cfg, &inp));
     let before: BTreeMap<String, String> = app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| (o.instance.clone(), o.status.to_string())).collect();
     let was = !before.is_empty() || app.shop.snap().is_some();
-    let changed: Vec<Changed> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| Changed { chain: o.chain, seller: o.seller.clone(), title: o.title.clone(), at: o.instance.clone(), known: before.contains_key(&o.instance) || receipts::told(app, &o.instance), state: state(o), until: (o.status == "delivered").then(|| confirm_by(o)).flatten() }).collect();
+    let changed: Vec<Changed> = out.orders.iter().filter(|o| before.get(&o.instance).map(String::as_str) != Some(o.status)).map(|o| Changed { chain: o.chain, seller: o.seller.clone(), buyer: o.buyer.clone(), title: o.title.clone(), at: o.instance.clone(), known: before.contains_key(&o.instance) || receipts::told(app, &o.instance), state: state(o), until: (o.status == "delivered").then(|| confirm_by(o)).flatten() }).collect();
     let shelves = |a: &App| -> BTreeMap<String, String> { let roots: Vec<String> = a.db.run(|c| { let mut s = c.prepare("SELECT root FROM shops")?; let r = s.query_map([], |r| r.get(0))?.collect(); r }).unwrap_or_default(); roots.into_iter().filter_map(|r| { let s = shop(a, &r)?; let v = (items(a, &r), offered(a, &r), s.panel); Some((r, crypto::hex_encode(&crypto::sha256(json!(v).to_string().as_bytes())))) }).collect() };
     let had = shelves(app);
+    if let Ok(mut d) = app.shop.down.write() { *d = std::mem::take(&mut inp.revoked) }
     if let Ok(mut m) = app.shop.snap.write() { *m = Some(out) }
     for (r, h) in shelves(app) { if had.get(&r) != Some(&h) { app.bus.say(format!("shop:{r}"), "shop", json!({"root": r})) } }
     if !changed.is_empty() { app.bus.say("shop:all", "shop", json!({})) }
+    let whose = if was && !changed.is_empty() { buyers(app) } else { HashMap::new() };
     if was { for x in &changed {
         for (r, a) in owners(app, &x.seller) {
             app.bus.say(format!("shop:{r}"), "shop", json!({"root": r, "order": x.at}));
@@ -129,11 +134,24 @@ async fn read_all(app: &Arc<App>, cfg: &Market, store: &Arc<Store>, seen: &str) 
             }
         }
         // The buyer may have closed every page of Eravon: the account the order was handed in with hears of it here.
-        let to: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT account FROM purchases WHERE order_address=?")?; let r = s.query_map([&x.at], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        let mut to: BTreeSet<String> = app.db.run(|c| { let mut s = c.prepare("SELECT account FROM purchases WHERE order_address=?")?; let r = s.query_map([&x.at], |r| r.get(0))?.collect(); r }).unwrap_or_default();
+        to.extend(whose.get(&x.buyer).into_iter().flatten().filter(|a| !sells(app, a, &x.seller)).cloned());
         for h in to { notice(app, &h, "bought", json!({"title": x.title, "order": x.at, "chain": x.chain, "state": x.state, "until": x.until})) }
     } }
     Ok(Some(mark))
 }
+/// Which accounts a buyer's key belongs to: those an order of that key was handed in with. An order
+/// paid in the Eravon app leaves no receipt here, and by this it is found all the same.
+fn buyers(app: &App) -> HashMap<String, BTreeSet<String>> {
+    let Some(s) = app.shop.snap() else { return HashMap::new() };
+    let v: Vec<(String, String)> = app.db.run(|c| { let mut s = c.prepare("SELECT account,order_address FROM purchases")?; let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect(); r }).unwrap_or_default();
+    let by: HashMap<&str, &str> = s.orders.iter().map(|o| (o.instance.as_str(), o.buyer.as_str())).collect();
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (a, at) in v { if let Some(b) = by.get(at.as_str()) { out.entry(b.to_string()).or_default().insert(a); } }
+    out
+}
+/// Whether this account is the seller: a receipt reaches the seller too, and is no purchase there.
+pub fn sells(app: &App, account: &str, seller: &str) -> bool { identity::root_of(app, account).and_then(|r| identity::kept(app, &r)).is_some_and(|k| k.0.shops.iter().any(|s| s == seller)) }
 /// Authors whose identity names this seller key.
 pub fn owners(app: &App, seller: &str) -> Vec<(String, Author)> {
     let v: Vec<String> = app.db.run(|c| { let mut s = c.prepare("SELECT root FROM roots WHERE author_json LIKE ?")?; let r = s.query_map([format!("%{seller}%")], |r| r.get(0))?.collect(); r }).unwrap_or_default();
@@ -193,13 +211,49 @@ fn posted(i: &Value) -> bool {
     let has = |x: &Value| x["freight"]["postage"].as_str().is_some_and(|p| p.chars().any(|c| ('1'..='9').contains(&c)));
     has(i) || i["parts"].as_array().is_some_and(|v| v.iter().any(has))
 }
+/// What is left of an item. A customer of a commission in three stages leaves three orders and takes
+/// one place. What somebody has paid for and the seller has still to open counts as gone: the chain
+/// counts an order only once it is open, and the one piece is on sale on every chain.
+/// `held`: all there is left is paid for in this way.
+fn stocked(app: &App, v: &mut [Value]) {
+    let paid = receipts::spoken(app);
+    let mut by: HashMap<(String, String), u64> = HashMap::new();
+    if !paid.is_empty() { for r in app.shop.snap().iter().flat_map(|s| s.records.iter()).filter(|r| r.l.stage() <= 1) { if let Some(n) = paid.get(&(r.l.chain, r.l.terms_hash.clone())) { *by.entry((r.id.clone(), r.block.as_ref().and_then(|b| b.part.as_ref()).map(|p| p.option().to_string()).unwrap_or_default())).or_default() += n } } }
+    for i in v {
+        let id = i["id"].as_str().unwrap_or_default().to_string();
+        let taken = |option: &str| by.get(&(id.clone(), option.to_string())).copied().unwrap_or(0);
+        if i["parts"].as_array().is_some_and(|p| !p.is_empty()) {
+            let mut left: BTreeMap<String, bool> = BTreeMap::new();
+            let mut any = false;
+            for p in i["parts"].as_array_mut().into_iter().flatten() {
+                let option = p["option"].as_str().unwrap_or_default().to_string();
+                let n = taken(&option);
+                let gone = p["optionOpened"].as_u64().unwrap_or(0) + n;
+                p["optionOpened"] = json!(gone);
+                let over = p["soldOut"] == true || p["limit"]["max"].as_u64().is_some_and(|m| gone >= m);
+                p["held"] = json!(n > 0 && over && p["soldOut"] != true);
+                any |= p["held"] == true;
+                let e = left.entry(option).or_insert(false);
+                *e |= !over;
+            }
+            i["held"] = json!(any && left.values().all(|l| !l));
+        } else if let Some(max) = i["limit"]["max"].as_u64() {
+            let n = taken("");
+            let had = if i["phases"].as_array().is_some_and(|p| p.len() > 1) { customers(app, &id) } else { i["limit"]["opened"].as_u64().unwrap_or(0) };
+            i["limit"] = json!({"max": max, "opened": had + n, "left": max.saturating_sub(had + n)});
+            i["held"] = json!(n > 0 && i["soldOut"] != true && had + n >= max);
+        }
+    }
+}
 pub async fn show(State(app): S, Maybe(me): Maybe, Path(root): Path<String>) -> Api<Json<Value>> {
     let root = root.to_lowercase();
     let own = me.as_ref().is_some_and(|m| identity::root_of(&app, m).as_deref() == Some(&root));
     let s = shop(&app, &root).unwrap_or(Shop { open: false, panel: vec![arbiters::ours(&app)], about: String::new() });
     if !own && !is_open(&app, &root) { return Err(err::missing("shop")) }
     let sellers = identity::kept(&app, &root).map(|a| a.0.shops).unwrap_or_default();
-    let v: Vec<Value> = items(&app, &root).iter().map(|i| json!({"id": i["id"], "title": i["title"], "price": i["price"], "priceTo": i["priceTo"], "kind": sort(i), "image": i["images"][0]["sha256"], "stages": i["phases"].as_array().map(Vec::len), "soldOut": i["soldOut"], "posted": posted(i), "until": if own { i["phases"][0]["listings"][0]["expiry"].clone() } else { Value::Null }})).collect();
+    let mut on = items(&app, &root);
+    stocked(&app, &mut on);
+    let v: Vec<Value> = on.iter().map(|i| json!({"id": i["id"], "title": i["title"], "price": i["price"], "priceTo": i["priceTo"], "kind": sort(i), "image": i["images"][0]["sha256"], "stages": i["phases"].as_array().map(Vec::len), "soldOut": i["soldOut"], "held": i["held"] == true, "posted": posted(i), "until": if own { i["phases"][0]["listings"][0]["expiry"].clone() } else { Value::Null }})).collect();
     let waiting = if own { receipts::waiting(&app, &sellers, &opened_all(&app)) } else { vec![] };
     Ok(Json(json!({"root": root, "open": s.open, "about": s.about, "panel": arbiters::told(&app, &s.panel), "items": v, "sellers": sellers, "mine": own, "waiting": waiting, "off": if own { refused(&app, &sellers) } else { vec![] }, "past": if own { past(&app, &sellers, &v) } else { vec![] }, "ready": app.shop.snap().is_some_and(|x| x.ready)})))
 }
@@ -225,8 +279,8 @@ pub async fn item(State(app): S, Path((root, id)): Path<(String, String)>) -> Ap
     stage_terms(&app, &mut i);
     i["kind"] = json!(kind);
     i["broad"] = json!(broad(&app, &id));
-    // One customer of a commission in three stages leaves three orders and takes one place.
-    if i["phases"].as_array().is_some_and(|p| p.len() > 1) { let n = customers(&app, &id); i["opened"] = json!(n); if let Some(max) = i["limit"]["max"].as_u64() { i["limit"] = json!({"max": max, "opened": n, "left": max.saturating_sub(n)}) } }
+    stocked(&app, std::slice::from_mut(&mut i));
+    if i["phases"].as_array().is_some_and(|p| p.len() > 1) { i["opened"] = json!(customers(&app, &id)) }
     i["short"] = json!(short);
     Ok(Json(json!({"item": i, "panel": arbiters::told_at(&app, &panel), "author": crate::works::author_json(&app, &root)})))
 }
@@ -370,14 +424,17 @@ pub async fn picture(State(app): S, Path(sha): Path<String>) -> Api<Response> {
 
 /// The orders whose cases the site has read.
 fn opened_all(app: &App) -> BTreeSet<String> { app.shop.snap().iter().flat_map(|s| s.orders.iter()).map(|o| o.instance.clone()).collect() }
-pub fn title_of(app: &App, terms: &str) -> String { app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|r| r.l.terms_hash == terms).map(|r| r.l.title.clone()).unwrap_or_default() }
+/// What a listing is called, also one put up in Eravon without this site's lines.
+pub fn title_of(app: &App, terms: &str) -> String { app.shop.snap().and_then(|s| s.records.iter().find(|r| r.l.terms_hash == terms).map(|r| r.l.title.clone()).or_else(|| s.postings.iter().find(|p| p.terms_hash == terms).map(|p| p.title.clone()))).unwrap_or_default() }
 /// How an order stands or ended. The contract ends a case nobody took the way it ends one whose judge
 /// left; the log beside it tells the two apart. A case that lapses does so for want of a ruling, or
 /// because its judge left.
-fn state(o: &derive::Order) -> &'static str { match o.outcome { Some("resigned") if o.events.iter().rev().find(|e| ["resigned", "unseated"].contains(&e.k)).is_some_and(|e| e.k == "unseated") => "unseated", Some("lapsed") if o.lapse_cause == Some("resigned") => "left", Some("ruled") if o.refund_bps == Some(0) => "ruled-paid", Some("ruled") if o.refund_bps == Some(10_000) => "ruled-back", x => x.unwrap_or(o.status) } }
+fn state(o: &derive::Order) -> &'static str { match o.outcome { Some("resigned") => o.events.iter().rev().map(|e| e.k).find(|k| ["resigned", "unseated", "undrawn"].contains(k)).unwrap_or("resigned"), Some("lapsed") if o.lapse_cause == Some("resigned") => "left", Some("ruled") if o.refund_bps == Some(0) => "ruled-paid", Some("ruled") if o.refund_bps == Some(10_000) => "ruled-back", x => x.unwrap_or(o.status) } }
 async fn order_json(app: &App, o: &derive::Order) -> Value {
     let mut v = told_json(o);
     if o.outcome.is_some() { v["outcome"] = json!(state(o)) }
+    // The judge left and the terms closed the case: one thing that happened, not two, and nothing ran out.
+    if o.lapse_cause == Some("resigned") { if let Some(e) = v["events"].as_array_mut() { e.retain(|e| e["k"] != "lapsed") } }
     let own = owners(app, &o.seller);
     // The kernel looks for the next stage among what is on the shelf; an offer never is.
     if o.quote && o.outcome == Some("released") && o.stage < o.stages {
@@ -385,17 +442,20 @@ async fn order_json(app: &App, o: &derive::Order) -> Value {
     }
     v["root"] = json!(own.first().map(|x| x.0.clone()));
     v["shop"] = json!(own.first().and_then(|x| x.1.name.clone()));
-    // The next stage is offered until this buyer has paid it; then the page leads there.
-    if let Some(link) = v["nextStage"]["payLink"].as_str().map(str::to_string) {
+    // The next stage is offered until this buyer has paid it; then the page leads there, and keeps
+    // doing so once it is over: the kernel says nothing of a stage that is bought.
+    if o.stage < o.stages {
         let all = app.shop.snap();
         let next = |r: &&derive::Rec| r.id == o.item && r.l.seller == o.seller && r.l.stage() == o.stage + 1;
-        let mut paid: Option<String> = all.iter().flat_map(|s| s.orders.iter()).filter(|x| x.buyer == o.buyer && x.item == o.item && x.stage == o.stage + 1 && x.chain == o.chain && x.outcome != Some("refunded") && x.events.first().map(|e| e.time) >= o.events.first().map(|e| e.time)).map(|x| x.instance.clone()).next();
+        let from = |x: &derive::Order| x.events.first().map(|e| e.time);
+        let mut paid: Option<String> = all.iter().flat_map(|s| s.orders.iter()).filter(|x| x.buyer == o.buyer && x.seller == o.seller && x.item == o.item && x.stage == o.stage + 1 && x.chain == o.chain && from(x) >= from(o)).max_by_key(|x| from(x)).map(|x| x.instance.clone());
         // A receipt says itself what it follows, so all of it has to fit, and the money be there.
         if paid.is_none() {
             paid = receipts::after(app, o.chain, &o.instance, &o.seller, &o.buyer).into_iter().find(|(_, terms)| all.iter().flat_map(|s| s.records.iter()).filter(next).any(|r| &r.l.terms_hash == terms)).map(|x| x.0);
         }
+        let link = v["nextStage"]["payLink"].as_str().map(str::to_string);
         if let Some(p) = paid { v["nextStage"] = Value::Null; v["nextOrder"] = json!(p) }
-        else if let Some(r) = all.iter().flat_map(|s| s.records.iter()).filter(next).find(|r| r.l.pay_link() == link) { v["nextStage"]["price"] = json!(akhuzan_market::num::price(&r.l.amount, consts::DECIMALS)); v["nextStage"]["title"] = json!(r.l.title.rsplit(" · ").next()); }
+        else if let Some(r) = link.and_then(|l| all.iter().flat_map(|s| s.records.iter()).filter(next).find(|r| r.l.pay_link() == l)) { v["nextStage"]["price"] = json!(akhuzan_market::num::price(&r.l.amount, consts::DECIMALS)); v["nextStage"]["title"] = json!(r.l.title.rsplit(" · ").next()); }
     }
     if let Some(r) = &o.ruling { if let Some(t) = app.shop.snap().iter().flat_map(|s| s.records.iter()).find(|x| x.l.terms_hash == o.terms_hash).and_then(|x| x.l.tiers.get(r.rung as usize).map(|t| t.note.clone())) { v["ruling"]["note"] = json!(t) } }
     v
@@ -405,6 +465,12 @@ pub struct Which { order: Option<String>, #[serde(default)] mine: bool }
 pub async fn orders(State(app): S, Maybe(me): Maybe, Query(q): Query<Which>) -> Api<Json<Value>> {
     let sellers = if q.mine { let m = me.as_deref().ok_or_else(err::auth)?; identity::root_of(&app, m).and_then(|r| identity::kept(&app, &r)).map(|k| k.0.shops).unwrap_or_default() } else { vec![] };
     let bought: Vec<Value> = match me.as_deref().filter(|_| q.mine) { None => vec![], Some(m) => app.db.run(|c| { let mut s = c.prepare("SELECT chain,order_address FROM purchases WHERE account=? ORDER BY at DESC LIMIT 200")?; let r = s.query_map([m], |r| Ok(json!({"chain": r.get::<_, i64>(0)?, "order": r.get::<_, String>(1)?})))?.collect(); r })? };
+    let mut bought = bought;
+    if let (Some(m), Some(s)) = (me.as_deref().filter(|_| q.mine), app.shop.snap()) {
+        let keys = buyers(&app);
+        let had: BTreeSet<String> = bought.iter().filter_map(|b| b["order"].as_str().map(str::to_string)).collect();
+        bought.extend(s.orders.iter().filter(|o| !had.contains(&o.instance) && keys.get(&o.buyer).is_some_and(|a| a.contains(m)) && !sells(&app, m, &o.seller)).take(200).map(|o| json!({"chain": o.chain, "order": o.instance})));
+    }
     let want: BTreeSet<String> = q.order.unwrap_or_default().split(',').take(200).map(str::to_lowercase).collect();
     let mut seen = BTreeSet::new();
     let mut v: Vec<(i64, Value)> = vec![];
@@ -424,7 +490,7 @@ pub async fn order(State(app): S, Path((chain, at)): Path<(u64, String)>) -> Api
     let (stands, have) = (receipts::held(&app, chain, &at, &k.amount).await.map_err(unread)?, balance(rpc, usdc, &at).await.map_err(unread)?);
     let own = owners(&app, &k.seller);
     let paid = matches!(stands, receipts::Held::Paid | receipts::Held::Opened);
-    Ok(Json(json!({"before": {"paid": paid, "returned": stands == receipts::Held::Back, "late": k.open_by <= now() && have > 0, "openBy": k.open_by, "held": have.to_string(), "amount": k.amount, "price": akhuzan_market::num::price(&k.amount, consts::DECIMALS), "chain": chain, "order": at, "title": title_of(&app, &k.terms), "image": app.shop.snap().and_then(|s| s.postings.iter().find(|p| p.terms_hash == k.terms).and_then(|p| p.image.clone())), "root": own.first().map(|x| x.0.clone()), "shop": own.first().and_then(|x| x.1.name.clone())}})))
+    Ok(Json(json!({"before": {"paid": paid, "returned": stands == receipts::Held::Back, "late": k.open_by <= now() && have > 0, "down": app.shop.taken_down(chain, &k.seller, &k.terms), "openBy": k.open_by, "held": have.to_string(), "amount": k.amount, "price": akhuzan_market::num::price(&k.amount, consts::DECIMALS), "chain": chain, "order": at, "title": title_of(&app, &k.terms), "image": app.shop.snap().and_then(|s| s.postings.iter().find(|p| p.terms_hash == k.terms).and_then(|p| p.image.clone())), "root": own.first().map(|x| x.0.clone()), "shop": own.first().and_then(|x| x.1.name.clone())}})))
 }
 async fn balance(r: &Rpc, token: &str, a: &str) -> Result<u128> { let h = r.eth_call_once(token, &format!("0x70a08231{:0>64}", a.trim_start_matches("0x"))).await?; Ok(u128::from_str_radix(h.trim_start_matches("0x").trim_start_matches('0'), 16).unwrap_or(0)) }
 
@@ -434,11 +500,11 @@ mod tests {
     /// Forms as the standard numbers them: 1, a judge who had the case left it; 0 and 3, nobody had taken it.
     #[test]
     fn a_case_nobody_took_is_not_a_judge_who_left() {
-        for (k, want) in [("resigned", "resigned"), ("unseated", "unseated")] {
+        for k in ["resigned", "unseated", "undrawn"] {
             let mut o: derive::Order = blank();
             o.outcome = Some("resigned"); o.status = "closed";
             o.events = ["opened", k, "closed"].into_iter().map(|k| derive::Event { k, time: 0, tx: String::new() }).collect();
-            assert_eq!(state(&o), want);
+            assert_eq!(state(&o), k);
         }
         let mut o = blank(); o.status = "closed"; o.outcome = Some("lapsed"); o.lapse_cause = Some("silent");
         assert_eq!(state(&o), "lapsed");

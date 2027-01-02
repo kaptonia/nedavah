@@ -11,6 +11,7 @@
 #   reader NAME                an Eravon buyer vault with ETH and USDC
 #   samples NAME               the two sample bundles, naming the local guild and persona NAME
 #   publish NAME ZIP           import the bundle, sign, post on the board; prints a line a piece: stage, product id, state, link
+#   takedown NAME LINK         the seller takes down what publish put up
 #   pay READER LINK            pay a payment link; prints order address and receipt
 #   open NAME RECEIPT          the seller takes the receipt and opens the case; then the judge is drawn
 #   accept ORDER               the seated judge accepts (no-op when the guild's quote accepts by itself)
@@ -160,7 +161,7 @@ samples() { python3 "$HERE/bundle.py" "$W/bundles" "$(j guild < "$W/guild.json")
 publish() { # a series: the fees of stage k+1 are known only once stage k is signed, so save it (its fees are shown) and publish again
   local n=$1 d=$W/seller-$1 fp i; fp=$(said "$d/import.json" fingerprint erv seller "$n" seller-product-import --file "$2")
   for _ in $(seq 16); do
-    if erv seller "$n" seller-product-publish --bundle "$fp" --send true > "$d/publish-$fp.json"; then links "$n"; return 0; fi
+    if erv seller "$n" seller-product-publish --bundle "$fp" --send true > "$d/publish-$fp.json"; then links "$n" | tee -a "$d/listed.txt"; return 0; fi
     i=$(python3 -c 'import json,sys
 print(next((c["id"] for c in json.load(open(sys.argv[1])).get("chains",[]) if c.get("why",{}).get("token")=="E_GOODS_FEES_UNSEEN"),""))' "$d/publish-$fp.json")
     [ -n "$i" ] || { cat "$d/publish-$fp.json" >&2; return 1; }
@@ -186,6 +187,7 @@ accept() { local c g; c=$(caseid "$1"); g=0x$(word "$1" 'seatOf(bytes32,uint64)'
   send "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["judges"][sys.argv[2]])' "$W/guild.json" "$g")" "$1" "$(cast calldata 'accept(bytes32,uint64)' "$c" 0)"; }
 deliver() { said "$W/seller-$1/claim.json" txHash erv seller "$1" seller-claim --instance "$2" --case "$(caseid "$2")" --manifest-dir "$3" --send true; }
 confirm() { said "$W/buyer-$1/confirm.json" txHash erv buyer "$1" buyer-confirm --instance "$2" --send true; }
+takedown() { local i; i=$(awk -v l="$2" '$4==l{i=$2} END{print i}' "$W/seller-$1/listed.txt"); [ -n "$i" ] || { echo "not listed from here" >&2; return 1; }; said "$W/seller-$1/down.json" id erv seller "$1" seller-product-revoke --id "$i" --send true; }
 refund() { said "$W/seller-$1/refund.json" txHash erv seller "$1" seller-refund --instance "$2" --send true; }
 state() { local p; p=$(word "$1" 'status()' 0 2>/dev/null || true); [ -n "$p" ] || { echo "not opened, holds $(cast call --rpc-url "$R" $USDC 'balanceOf(address)(uint256)' "$1") units"; return 0; }
   local t="" c; c=$(caseid "$1")

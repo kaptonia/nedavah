@@ -1,25 +1,33 @@
 diff --git a/src/derive.rs b/src/derive.rs
-index 500790d..1234023 100644
+index 500790d..1abe1f5 100644
 --- a/src/derive.rs
 +++ b/src/derive.rs
-@@ -681,6 +681,8 @@ fn build_order(o: &OpenedRow, r: &Rec, logs: &[InstLog], names: &HashMap<String,
+@@ -678,15 +678,24 @@ fn build_order(o: &OpenedRow, r: &Rec, logs: &[InstLog], names: &HashMap<String,
+     let (mut delivered, mut disputed, mut closed) = (false, false, None);
+     let (mut cause, mut agreed, mut left) = (None, None, false);
+     let mut ruling = None;
++    let (seated, mut asked) = (topic("Seated(address,bytes32,uint64)"), false);
      for l in logs {
++        asked |= l.topic0 == seated;
          let Some(Some(k)) = names.get(&l.topic0) else { continue };
          let words = num::words(&l.data).unwrap_or_default();
-+        // Form 0, an offer declined, and form 3, no judge drawn in time: nobody had taken the case.
-+        let none = *k == "resigned" && words.get(1).and_then(num::word_u64).is_some_and(|form| form == 0 || form == 3);
++        // Form 0, an offer declined, and form 3, the case closed for want of a judge: nobody had taken it.
++        // Where nobody was asked either and the draw's block is out of reach, 256 blocks on, the draw was missed.
++        let k = &match (*k, words.get(1).and_then(num::word_u64)) {
++            ("resigned", Some(3)) if !asked && l.block.saturating_sub(o.block) > 256 => "undrawn",
++            ("resigned", Some(0 | 3)) => "unseated",
++            _ => *k,
++        };
          match *k {
              "delivered" => delivered = true,
              "disputed" => disputed = true,
-@@ -701,7 +703,7 @@ fn build_order(o: &OpenedRow, r: &Rec, logs: &[InstLog], names: &HashMap<String,
-             _ => {}
-         }
-         events.push(Event {
--            k,
-+            k: if none { "unseated" } else { k },
-             time: l.time,
-             tx: l.tx.clone(),
-         });
+             "refunded" => cause = words.first().and_then(num::word_u64),
+             // Form 0 is an offer declined: another judge may be drawn. The others leave the seat.
+-            "resigned" => left = words.get(1).and_then(num::word_u64).is_some_and(|form| form > 0),
++            "resigned" | "unseated" | "undrawn" => left = words.get(1).and_then(num::word_u64).is_some_and(|form| form > 0),
+             "settled" | "lapsed" => agreed = words.first().and_then(num::word_u64),
+             "ruled" => {
+                 ruling = words.first().and_then(num::word_u64).zip(words.get(1)).map(|(rung, id)| Ruling {
 diff --git a/src/listing.rs b/src/listing.rs
 index 4f54e7c..16b885e 100644
 --- a/src/listing.rs

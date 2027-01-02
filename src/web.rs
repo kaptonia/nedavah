@@ -207,7 +207,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/shops/{root}/items/{id}", get(shop::item)).route("/shops/{root}/items/{id}/now", get(shop::now_of)).route("/shops/{root}/offers/{number}", get(shop::offer))
         .route("/shop/images", post(shop::image).layer(DefaultBodyLimit::max(9 << 20))).route("/shop/images/{sha}", get(shop::picture))
         .route("/shop/orders", get(shop::orders)).route("/shop/orders/{chain}/{address}", get(shop::order))
-        .route("/shop/receipts", post(receipts::hand_in)).route("/shop/receipts/challenge", post(receipts::challenge)).route("/shop/receipts/fetch", post(receipts::fetch))
+        .route("/shop/receipts", post(receipts::hand_in)).route("/shop/buying", post(receipts::buying)).route("/shop/receipts/challenge", post(receipts::challenge)).route("/shop/receipts/fetch", post(receipts::fetch))
         .route("/rehearsal/state", get(crate::rehearsal::state)).route("/rehearsal/platform/{verb}", post(crate::rehearsal::platform))
         .route("/ahead", post(ahead)).route("/sample/{*rest}", post(sample).layer(DefaultBodyLimit::max(24 << 20)))
         .fallback(|| async { err::missing("no such endpoint") });

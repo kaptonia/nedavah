@@ -24,7 +24,7 @@ export function shape(v) {
   if (!v || typeof v !== 'object') throw new Error('shape'); const re = str(v.re, 24) ? { re: v.re } : {}, file = str(v.file, 64) && str(v.key, 64) && str(v.name, 200) && typeof v.size === 'number';
   if ((v.t === undefined || v.t === 'text') && str(v.text, 8000)) return { t: 'text', text: v.text, ...re }; if (v.t === 'react' && re.re && str(v.e, 24)) return { t: 'react', ...re, e: v.e, off: v.off ? 1 : 0 };
   if (v.t === 'image' && file && num(v.w) && num(v.h)) return { t: 'image', file: v.file, key: v.key, name: v.name, type: String(v.type || ''), size: v.size, w: v.w, h: v.h, ...re }; if (v.t === 'file' && file) return { t: 'file', file: v.file, key: v.key, name: v.name, type: String(v.type || ''), size: v.size, ...re };
-  if ((v.t === 'item' || v.t === 'work') && inside(v.href) && str(v.title, 300)) return { t: v.t, href: v.href, title: v.title, sub: str(v.sub, 100) ? v.sub : '', thumb: str(v.thumb, 200) && /^\/api\/shop\/images\/[0-9a-f]{64}\.jpg$/.test(v.thumb) ? v.thumb : null }; if (v.t === 'offer' && /^0x[0-9a-f]{40}$/.test(v.root) && /^[0-9a-f]{24}$/.test(v.ref) && str(v.title, 100) && /^\d{1,9}(\.\d{1,6})?$/.test(v.price)) return { t: 'offer', root: v.root, ref: v.ref, title: v.title, price: v.price }; throw new Error('shape');
+  if ((v.t === 'item' || v.t === 'work') && inside(v.href) && str(v.title, 300)) return { t: v.t, href: v.href, title: v.title, sub: str(v.sub, 100) ? v.sub : '', thumb: str(v.thumb, 200) && /^\/api\/shop\/images\/[0-9a-f]{64}\.jpg$/.test(v.thumb) ? v.thumb : null }; if (v.t === 'offer' && /^0x[0-9a-f]{40}$/.test(v.root) && /^[0-9a-f]{24}$/.test(v.ref) && str(v.title, 100) && /^\d{1,9}(\.\d{1,6})?$/.test(v.price)) return { t: 'offer', root: v.root, ref: v.ref, title: v.title, price: v.price, ...(v.pack && str(v.pack.file, 64) && str(v.pack.key, 64) && str(v.pack.name, 200) ? { pack: { file: v.pack.file, key: v.pack.key, name: v.pack.name, type: 'application/zip' } } : {}) }; throw new Error('shape');
 }
 const about = o => ({ title: str(o?.title, 200) ? o.title : '', about: str(o?.about, 2000) ? o.about : '' });
 const asking = new Map(), fresh = id => { if (!asking.has(id)) asking.set(id, api('/talks/' + id).catch(() => null).finally(() => setTimeout(() => asking.delete(id), 800))); return asking.get(id); };
@@ -80,9 +80,11 @@ export async function deliver(id, m) {
 export const dropLocal = (id, m) => { const r = room(id); r.all = r.all.filter(x => x !== m); tell('messages', id); };
 export const recall = (id, m) => api(`/talks/${id}/messages/${m.id}`, { method: 'DELETE' });
 export const react = (id, m, e) => { const g = room(id).reacts?.get(m.id), on = g?.has(mine() + e); return send(id, { t: 'react', re: m.id, e, ...(on ? { off: 1 } : {}) }, true); };
+/* 只加密存好，不发消息 */
+export async function putFile(id, bytes) { await needKey(); const { key, box } = await seal.sealFile(bytes), r = await api(`/talks/${id}/files`, { method: 'POST', raw: true, body: box }); return { file: r.file, key }; }
 export async function sendFile(id, file, extra = {}) {
-  const t = T.list.get(id); if (file.size > 25 * 1048576 - 64) throw { say: S.chat.tooBig }; await needKey(); const b = new Uint8Array(await file.arrayBuffer()), { key, box } = await seal.sealFile(b), r = await api(`/talks/${id}/files`, { method: 'POST', raw: true, body: box });
-  return send(id, { t: extra.w ? 'image' : 'file', file: r.file, key, name: file.name.slice(0, 120), type: file.type.slice(0, 80), size: file.size, ...extra });
+  if (file.size > 25 * 1048576 - 64) throw { say: S.chat.tooBig }; const { file: at, key } = await putFile(id, new Uint8Array(await file.arrayBuffer()));
+  return send(id, { t: extra.w ? 'image' : 'file', file: at, key, name: file.name.slice(0, 120), type: file.type.slice(0, 80), size: file.size, ...extra });
 }
 const urls = new Map(); export async function fileUrl(v) { if (urls.has(v.file)) return urls.get(v.file); const b = await seal.openFile(v.key, await api('/files/' + v.file, { raw: 'bytes' })), safe = /^image\/(png|jpe?g|gif|webp|avif)$/.test(v.type) ? v.type : 'application/octet-stream', u = URL.createObjectURL(new Blob([b], { type: safe })); urls.set(v.file, u); return u; }
 

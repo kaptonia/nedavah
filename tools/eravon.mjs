@@ -5,7 +5,7 @@
 import { spawn, execFileSync } from 'node:child_process'; import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'; import http from 'node:http'; import https from 'node:https'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import * as L from './lib.mjs'; import { browser, fakeWallet, K } from './uitest.mjs';
 const PKG = process.argv[2] || join(L.ROOT, 'kit/eravon-web'), OUT = process.env.OUT || join(L.WORLD, 'flows'), J = JSON.stringify, nap = L.sleep; if (!existsSync(join(PKG, 'core.wasm'))) { console.error('没有网页端包：' + PKG); process.exit(1); } mkdirSync(OUT, { recursive: true });
-const T = mkdtempSync(join(tmpdir(), 'ned-erv-')), kids = [], over = code => { for (const k of kids) k.kill(); rmSync(T, { recursive: true, force: true }); process.exit(code); }; for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => over(1));
+const T = mkdtempSync(join(tmpdir(), 'ned-erv-')), kids = [], over = code => { for (const k of kids) k.kill(); rmSync(T, { recursive: true, force: true }); process.exit(code); }; for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => over(1)); process.on('exit', () => { for (const k of kids) k.kill(); });
 const PORT = 8840, SITE = 'https://nedavah.test', ERV = 'https://eravon.nedavah.test', nodes = ['a', 'b', 'c'].map(x => `https://node-${x}.test`);
 /* ---------- 站点与网页端 */
 cpSync(PKG, join(T, 'eravon'), { recursive: true }); const site = JSON.parse(readFileSync(join(L.ROOT, 'deploy/site/eravon/site.json'), 'utf8'));

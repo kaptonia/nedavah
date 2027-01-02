@@ -29,6 +29,7 @@ const DO = {
   async seller({ root }) { const z = zikOf(root), f = join(WORLD, 'run', 'seller-' + z.name, 'address'), addr = existsSync(f) ? readFileSync(f, 'utf8').trim() : await erv('shop', z.name), sig = JSON.parse(await erv('erv', 'seller', z.name, 'seller-face-consent', '--identity', root)).consent.split(':').at(-1); await z.link(`zikaron-consent:${root}:${addr}:eravon-seller:${sig}`); return { address: addr }; },
   async publish({ root, name, zip }) { if (!/^[\w-]+\.zip$/.test(name)) throw new Error('名字不对'); const z = zikOf(root), f = join(WORLD, 'run', name); if (!existsSync(join(WORLD, 'run', 'seller-' + z.name))) throw new Error('先办好 Eravon 卖家地址'); writeFileSync(f, Buffer.from(zip, 'base64')); return { listed: (await erv('publish', z.name, f)).split('\n').length }; },
   async 'open-case'({ root, receipt }) { return { order: await erv('open', zikOf(root).name, receipt) }; },
+  async takedown({ root, link }) { await erv('takedown', zikOf(root).name, link); return {}; },
   async deliver({ root, order }) { const d = join(WORLD, 'run', 'handover'); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'work.txt'), '样张：代替交付的文件\n'); await erv('deliver', zikOf(root).name, order, d); return {}; },
   async confirm({ order }) { await erv('confirm', 'qiao', order); return {}; },
   async page({ at, type, body, status }) { (stage.v.pages ||= {})[at] = [type || 'text/html; charset=utf-8', body, status]; stage.save(); return {}; },

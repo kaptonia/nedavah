@@ -189,6 +189,8 @@ CREATE TABLE IF NOT EXISTS shop_images(sha TEXT PRIMARY KEY, w INTEGER NOT NULL,
 CREATE TABLE IF NOT EXISTS receipts(chain INTEGER NOT NULL, order_address TEXT NOT NULL, terms TEXT NOT NULL, seller TEXT NOT NULL, box BLOB NOT NULL, nonce BLOB NOT NULL, prev TEXT, buyer TEXT NOT NULL, amount TEXT NOT NULL, open_by INTEGER NOT NULL, at INTEGER NOT NULL, paid_at INTEGER, looked_at INTEGER NOT NULL, PRIMARY KEY(chain,order_address));
 CREATE INDEX IF NOT EXISTS receipts_buyer ON receipts(buyer);
 -- Orders an account handed the receipt of in: its purchases, on whatever device.
+-- Who set out to pay in Eravon, by the word the way back carries.
+CREATE TABLE IF NOT EXISTS buying(token TEXT PRIMARY KEY, account TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS purchases(account TEXT NOT NULL, chain INTEGER NOT NULL, order_address TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(account,chain,order_address));
 CREATE INDEX IF NOT EXISTS purchases_order ON purchases(order_address);
 -- Whatever takes a picture off something marks it let go; one that nothing else shows is then gone

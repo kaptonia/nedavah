@@ -41,7 +41,7 @@ export function room(host, id) {
     if (v.t === 'image') { const k = Math.min(1, 300 / v.w, 360 / v.h), img = el('img', { alt: v.name }), b = el('button', { type: 'button', class: 'pic', style: `width:${Math.max(90, Math.round(v.w * k))}px;aspect-ratio:${v.w}/${v.h}`, 'aria-label': S.chat.image, onclick: () => img.src && view(img.src, v.name) }, img); M.fileUrl(v).then(u => { img.src = u; }).catch(() => { put(b, el('span', {}, S.chat.lost)); }); return ['bare', b]; }
     if (v.t === 'file') return ['card', el('button', { type: 'button', class: 'filecard', onclick: () => save(v) }, el('i', {}, ext(v.name) || icon('file', 20)), el('span', {}, el('b', {}, v.name), el('small', {}, size(v.size))), icon('down', 17))];
     if (v.t === 'work' || v.t === 'item') return ['card', el('a', { class: 'wcard', href: v.href }, v.thumb && el('img', { src: v.thumb, alt: '', referrerpolicy: 'no-referrer' }), el('span', {}, el('b', {}, v.title), v.sub && el('small', {}, v.sub)), icon('go', 16))];
-    /* 报价：只有这家店自己发的才算 */ if (v.t === 'offer') return x.kind === 'shop' && v.root === x.root && x.members.find(z => z.account === m.from)?.role === 'owner' ? ['bare', offerCard(v, own)] : dim(S.chat.bad);
+    /* 报价：只有这家店自己发的才算 */ if (v.t === 'offer') return x.kind === 'shop' && v.root === x.root && x.members.find(z => z.account === m.from)?.role === 'owner' ? ['bare', offerCard(v, own, { get: () => save(v.pack), back: () => M.recall(id, m) })] : dim(S.chat.bad);
     const big = /^(?:\p{Extended_Pictographic}[\p{Emoji_Modifier}\u200d\ufe0f\p{Extended_Pictographic}]*\s?){1,3}$/u.test((v.text || '').trim()); return [big ? 'bigemo' : 'text', el('p', {}, rich(v.text || ''))];
   };
   const bubble = (m, prev, next, last) => {
