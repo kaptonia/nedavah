@@ -328,7 +328,7 @@ async fn statics(State(app): S, r: Request) -> Response {
 pub fn plain(p: &str) -> bool { !p.is_empty() && p.split('/').all(|s| !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))) }
 pub fn file(r: &Request, p: &str, b: Vec<u8>) -> Response {
     let etag = format!("\"{}\"", hex_encode(&sha256(&b)[..8]));
-    let kind = match p.rsplit('.').next().unwrap_or("") { "js" => "text/javascript; charset=utf-8", "css" => "text/css; charset=utf-8", "svg" => "image/svg+xml", "png" => "image/png", "webp" => "image/webp", "wasm" => "application/wasm", "woff2" => "font/woff2", "json" => "application/json", "webmanifest" => "application/manifest+json", "ico" => "image/x-icon", _ => "text/plain; charset=utf-8" };
+    let kind = match p.rsplit('.').next().unwrap_or("") { "js" => "text/javascript; charset=utf-8", "css" => "text/css; charset=utf-8", "svg" => "image/svg+xml", "png" => "image/png", "webp" => "image/webp", "wasm" => "application/wasm", "woff2" => "font/woff2", "ttf" => "font/ttf", "json" => "application/json", "webmanifest" => "application/manifest+json", "ico" => "image/x-icon", _ => "text/plain; charset=utf-8" };
     if r.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) { return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response() }
     ([(header::CONTENT_TYPE, kind.to_string()), (header::ETAG, etag), (header::CACHE_CONTROL, "no-cache".into())], b).into_response()
 }

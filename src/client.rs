@@ -17,7 +17,7 @@ pub async fn apart(State(app): S, r: Request, next: Next) -> Response {
         };
     let h = res.headers_mut();
     let mut set = |k: &'static str, v: &str| { if let Ok(v) = HeaderValue::from_str(v) { h.insert(k, v); } };
-    set("content-security-policy", &format!("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' {}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", z.reads.join(" ")));
+    set("content-security-policy", &format!("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; manifest-src 'self'; connect-src 'self' {}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", z.reads.join(" ")));
     set("x-content-type-options", "nosniff");
     set("referrer-policy", "no-referrer");
     set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");

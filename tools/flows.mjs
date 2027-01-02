@@ -23,6 +23,11 @@ async function signup(t, name) {
 }
 const wallet = async (t, scope) => { await t.until('样张钱包', `!!document.querySelector('[data-rdns="sample.nedavah"]')`); await t.click('[data-rdns="sample.nedavah"]'); };
 const F = {
+  async 添加到桌面() {
+    /* 浏览器认它装得上；给了安装框的直接弹，没有给的写清步骤；已在独立窗口里的没有这一项 */
+    const t = await as('linxia', '/me'), m = await t.cdp('Page.getAppManifest'), e = await t.cdp('Page.getInstallabilityErrors'); if (!m.url.endsWith('/site.webmanifest') || m.errors.length || e.installabilityErrors.length) throw new Error('装不上 ' + J([m.errors, e])); await t.ev(`dispatchEvent(Object.assign(new Event('beforeinstallprompt', { cancelable: true }), { prompt: async () => { window.asked = 1; } }))`); await t.tap('添加到桌面', '.page'); await t.until('弹安装框', 'window.asked === 1 && !document.querySelector(".sheet")'); await t.tap('添加到桌面', '.page'); await t.until('写步骤', `document.querySelectorAll('.sheet .steps3 li').length === 2`);
+    await t.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { value: true })` }); await t.cdp('Page.reload'); await nap(500); await t.see('退出登录'); if (await t.ev(`document.body.innerText.includes('添加到桌面')`)) throw new Error('独立窗口里还在问'); return [t];
+  },
   async 账号与消息() {
     const t = await open('/'), u = await signup(t, 'newbie'), l = await as('linxia', '/messages'); await t.at('/@linxia'); await t.tap('发消息'); await t.until('会话', `location.pathname.startsWith('/messages/') && !!document.querySelector('.cinput textarea')`, 15); await t.fill('.cinput textarea', '你好，第一次来。'); await t.key('Enter'); await t.see('对方接受后');
     const room = (await t.ev('location.pathname')).split('/').pop(); await l.tap('请求 2', '', 10).catch(() => l.tap('请求 1')); await l.at('/messages/' + room); await l.see('接受之前'); await l.tap('接受'); await l.fill('.cinput textarea', '欢迎！'); await l.key('Enter'); await t.see('欢迎！'); await t.see('你好，第一次来。');

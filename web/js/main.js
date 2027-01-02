@@ -2,7 +2,7 @@
 import { el, put, $, icon, S, avatar, menu, closeAll, toast, empty, btn, nameOf, isPhone, LANG, store, swap, wait, seen, spoken } from './util.js';
 import { me, conf, load, refresh, onMe, openLogin, signOut, isAdmin } from './session.js';
 import { live } from './live.js';
-import { MARK } from './mark.js';
+import { MARK } from './mark.js'; import { install, standing } from './install.js';
 import './zk.js';
 if (conf.sample) await import('./sample.js');
 /* 同一份文件里的另一页 */
@@ -27,7 +27,7 @@ function chrome() {
   put(head, el('div', { class: 'wrap' }, brand(), !root && el('form', { class: 'seek', role: 'search', onsubmit: e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) { e.target.q.blur(); import('./home.js').then(m => m.open(v)); } } }, icon('search', 18), el('input', { name: 'q', type: 'text', placeholder: S.home.short, 'aria-label': S.home.short, autocomplete: 'off', enterkeyhint: 'go' })), el('span', { class: 'grow' }), me.v?.verified?.length ? btn([icon('plus', 17), S.post.go], () => import('./home.js').then(m => m.post()), 'sm lead' + (root ? ' here' : '')) : el('a', { class: 'btn sm lead' + (root ? ' here' : ''), href: '/become' }, S.nav.become),
     el('nav', { class: 'nav' }, n('chat', '/messages', 'chat', S.nav.chat, counts.chat), n('bell', '/notices', 'bell', S.nav.bell, counts.notices)), tongue(), me.v ? el('button', { type: 'button', class: 'mine', 'aria-label': S.nav.me, onclick: e => menu(e.currentTarget, [{ text: S.nav.me, icon: 'me', go: () => go('/me') }, me.v.root && { text: S.nav.author, icon: 'seal', go: () => go('/a/' + me.v.root) }, me.v.root && { text: S.nav.sell, icon: 'shop', go: () => go('/sell') }, isAdmin() && { text: S.nav.house, icon: 'flag', go: () => go('/house') }, '-', { text: S.nav.out, icon: 'back', go: async () => { await signOut(); go('/'); } }]) }, avatar(me.v, 34)) : btn(S.in.go, () => openLogin(), 'primary sm login')));
   put(bar, n('home', '/', 'home', S.nav.home), n('chat', '/messages', 'chat', S.nav.chat, counts.chat), n('bell', '/notices', 'bell', S.nav.bell, counts.notices), n('me', '/me', 'me', S.nav.me));
-  put(foot, el('div', { class: 'wrap' }, el('span', {}, conf.sample ? S.sample : conf.rehearsal ? S.trial : 'nedavah'), el('span', { class: 'grow' }), conf.sample && el('a', { href: '/stage' }, S.stage.title), el('a', { href: '/about' }, S.about.title), el('a', { href: '/about#rules' }, S.about.rules)));
+  put(foot, el('div', { class: 'wrap' }, el('span', {}, conf.sample ? S.sample : conf.rehearsal ? S.trial : 'nedavah'), el('span', { class: 'grow' }), conf.sample && el('a', { href: '/stage' }, S.stage.title), !standing() && el('button', { type: 'button', class: 'linkbtn', onclick: install }, S.put2.title), el('a', { href: '/about' }, S.about.title), el('a', { href: '/about#rules' }, S.about.rules)));
 }
 addEventListener('scroll', () => head.classList.toggle('scrolled', scrollY > 4), { passive: true });
 let undo = null, turn = 0, was = null; const spots = new Map(); history.scrollRestoration = 'manual'; for (const k of ['pushState', 'replaceState']) { const f = history[k].bind(history); history[k] = (s, t, u) => f(s, t, spoken(u ?? location.href)); } history.replaceState(history.state?.k ? history.state : { ...history.state, k: Math.random() }, '');
